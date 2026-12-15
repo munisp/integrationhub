@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NewWave | Financial twin</title>
+<link rel="stylesheet" href="finance.css"><script src="finance.js" defer></script>
+</head>
+<body>
+<header><div class="wrap bar">
+<div class="brand"><svg aria-hidden="true" viewBox="0 0 40 30" width="37"><path d="M1 21L12 6l9 17L32 8M10 26l3-5m11-11 5-8" stroke="#51dec9" stroke-width="5" fill="none"/></svg>NewWave</div>
+<span class="divider">Integration Hub</span><span class="badge">SIMULATION ONLY</span>
+<a href="./">Provider console</a>
+</div></header>
+<main class="wrap">
+<div class="heading bar">
+<div><small id="rail">LOCAL FINANCE LAB</small><h1>Financial twin</h1><p>Synthetic accounts and transactions. No money moves outside this session.</p></div>
+<div class="bar controls"><label>Market<select id="market"></select></label><button type="button" id="reset">Reset market</button></div>
+</div>
+<div id="metrics"></div>
+<nav id="tabs" aria-label="Workspace">
+<button data-tab="payments" class="active">Transfers</button>
+<button data-tab="banks">Banks &amp; accounts</button>
+<button data-tab="books">Ledger &amp; settlement</button>
+<button data-tab="review">Reconciliation</button>
+<button data-tab="access">Open banking</button>
+</nav>
+<div class="bar strip"><span class="clock" id="clock">Virtual clock</span><button id="tick">Advance 2 min</button><button id="recover">Check pending</button><button id="refresh">Refresh</button><span role="status" id="message">Connecting…</span></div>
+<section id="payments">
+<div class="split">
+<article>
+<h2>New transfer</h2>
+<form id="transfer">
+<label>From<select id="source" required></select></label>
+<label>To<select id="target" required></select></label>
+<label id="cash"><span>Amount</span><input id="amount" type="number" required></label>
+<label>Simulated outcome<select id="fault" required></select></label>
+<label>Settlement<select id="gross"><option value="net">Deferred net</option><option value="gross">Immediate gross · success only</option></select></label><label>Payment reference<input id="ref" pattern="DEMO-[A-Za-z0-9\-]{1,32}" maxlength="37" required autocomplete="off"></label>
+<div class="bar"><button id="send" class="cta">Submit transfer</button><button type="button" id="newRef">New reference</button></div>
+<p>Keep this reference to retry the same payment. Use a new one for a distinct transfer.</p>
+</form>
+</article>
+<article><h2>Account balances</h2><div id="balances"></div>
+<h2 class="next">Activity</h2><div id="events"></div></article>
+</div>
+</section>
+<section id="banks" hidden>
+<article><h2>Bank operations</h2><p>Change a bank’s availability or top up simulated settlement reserves.</p><div id="institutions"></div></article>
+<div class="split">
+<article><h2>Open account</h2>
+<form id="openAccount"><label>Bank<select id="institution"></select></label>
+<label>Synthetic customer label<input id="customer" value="Demo 4" maxlength="40" required></label>
+<label>Opening balance<input type="number" id="opening" required></label>
+<button class="cta">Create account</button></form>
+</article>
+<article><h2>Reserve funding</h2>
+<form id="reserve"><label>Bank<select id="reserveBank"></select></label>
+<label>Amount<input type="number" id="funding" required></label>
+<button class="cta">Add reserves</button></form>
+</article>
+</div>
+</section>
+<section id="books" hidden>
+<article><div class="bar"><h2>Net settlement</h2><button class="cta" id="settle">Run settlement</button></div>
+<p>Positive positions are amounts owed to the bank. Negative positions are obligations.</p>
+<div class="bar"><button id="window">Schedule netting in 2 min</button><span id="schedule"></span></div><div id="positions"></div><h2 class="next">Settled batches</h2><div id="batches"></div></article>
+<article><h2>Journal</h2><p>Each row pairs equal debit and credit amounts.</p><div id="journal"></div></article>
+</section>
+<section id="review" hidden>
+<article><div class="bar"><h2>Statement comparison</h2><button class="cta" id="reconcile">Reconcile</button></div>
+<p id="summary"></p><div id="issues"></div>
+<p class="next">Repair restores a simulated statement from the switch record. Refresh the comparison to verify the result.</p></article>
+<article><h2>Compare a separate synthetic statement</h2>
+<p>Enter one DEMO reference and integer minor-unit amount per line, separated by a comma. Include all credits except reversals. This check leaves the switch and settlement records unchanged.</p>
+<form id="compareForm"><label id="unitLabel" for="lines">Statement</label><textarea rows="4" id="lines" placeholder="DEMO-001,30000" required></textarea><button>Compare statement</button></form>
+<pre id="compared" hidden></pre><h2>Statement correction history</h2><div id="amendments"></div></article>
+</section>
+<section id="access" hidden>
+<div class="split">
+<article><h2>Grant consent</h2>
+<form id="consent">
+<label>Account<select id="account"></select></label>
+<label>Application<select id="client"></select></label>
+<label>Scope<select id="scope"><option value="balance">Balance</option><option value="history">History</option></select></label>
+<label>Lifetime in minutes<input type="number" min="1" max="1440" id="minutes" value="10" required></label>
+<button class="cta">Grant access</button>
+</form></article>
+<article><h2>Access permissions</h2><p>Read uses the application and scope on each grant. Revocation and expiry block future reads.</p><div id="grants"></div>
+<pre id="result" hidden></pre></article></div>
+</section>
+<footer>NewWave · Private simulation &nbsp; / &nbsp; These results do not establish live connectivity or production acceptance.</footer>
+</main>
+<dialog id="confirm"><h2>Reset this market?</h2><p>This removes all financial records and provider simulation data in the selected market. Other markets are unaffected.</p><div class="bar"><button id="cancel">Cancel</button><button class="cta" id="erase">Reset all market data</button></div></dialog>
+</body></html>

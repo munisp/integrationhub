@@ -1,0 +1,213 @@
+{
+  "ST": {
+    "name": "São Tomé e Príncipe",
+    "currency": "STN",
+    "languages": [
+      "pt",
+      "en"
+    ],
+    "zone": "Africa/Sao_Tome",
+    "prefix": "239",
+    "amount": 30000,
+    "providers": {
+      "wa": {
+        "fast-credit": "Fast-Credit",
+        "credial": "Credial"
+      },
+      "pay": {
+        "spaut": "SPAUT",
+        "gti-switch": "GTI Switch"
+      },
+      "ins": {
+        "saar": "SAAR STP",
+        "nicon": "Nicon Seguros STP"
+      },
+      "bank": {
+        "bistp": "BISTP",
+        "ecobank": "Ecobank STP",
+        "afriland": "Afriland First Bank STP",
+        "bgfi": "BGFI Bank STP",
+        "gti": "GTI Bank"
+      }
+    },
+    "digits": 2
+  },
+  "AO": {
+    "name": "Angola",
+    "currency": "AOA",
+    "languages": [
+      "pt",
+      "en"
+    ],
+    "zone": "Africa/Luanda",
+    "prefix": "244",
+    "amount": 2500000,
+    "providers": {
+      "pay": {
+        "multicaixa": "EMIS · MULTICAIXA"
+      }
+    },
+    "digits": 2
+  },
+  "TZ": {
+    "name": "Tanzania / Zanzibar",
+    "currency": "TZS",
+    "languages": [
+      "sw",
+      "en"
+    ],
+    "zone": "Africa/Dar_es_Salaam",
+    "prefix": "255",
+    "amount": 7500000,
+    "providers": {
+      "pay": {
+        "lipa": "Vodacom · Lipa Kwa Simu"
+      }
+    },
+    "digits": 2
+  },
+  "NG": {
+    "name": "Nigeria",
+    "currency": "NGN",
+    "languages": [
+      "en"
+    ],
+    "zone": "Africa/Lagos",
+    "prefix": "234",
+    "amount": 125000,
+    "providers": {
+      "bank": {
+        "nibss": "NIBSS · NIP"
+      }
+    },
+    "contracts": [
+      "bank/nip",
+      "bank/rails",
+      "pay/youverify",
+      "pay/vtpass",
+      "wa/paystack",
+      "wa/monnify",
+      "ins/paystack"
+    ],
+    "digits": 2
+  },
+  "KE": {
+    "name": "Kenya",
+    "currency": "KES",
+    "languages": [
+      "en",
+      "sw"
+    ],
+    "zone": "Africa/Nairobi",
+    "prefix": "254",
+    "amount": 150000,
+    "providers": {
+      "pay": {
+        "lipa": "Lipa na M-PESA"
+      }
+    },
+    "contracts": [
+      "pay/mpesa"
+    ],
+    "digits": 2
+  },
+  "MZ": {
+    "name": "Moçambique",
+    "currency": "MZN",
+    "languages": [
+      "pt",
+      "en"
+    ],
+    "zone": "Africa/Maputo",
+    "prefix": "258",
+    "amount": 120000,
+    "providers": {
+      "pay": {
+        "paga-facil": "M-Pesa · Paga Fácil"
+      }
+    },
+    "digits": 2
+  },
+  "GH": {
+    "name": "Ghana",
+    "currency": "GHS",
+    "languages": [
+      "en"
+    ],
+    "zone": "Africa/Accra",
+    "prefix": "233",
+    "amount": 50000,
+    "providers": {
+      "pay": {
+        "ghipss": "GhIPSS · Mobile Money Interoperability"
+      }
+    },
+    "digits": 2
+  },
+  "CV": {
+    "name": "Cabo Verde (Cape Verde)",
+    "currency": "CVE",
+    "languages": [
+      "pt",
+      "en"
+    ],
+    "zone": "Atlantic/Cape_Verde",
+    "prefix": "238",
+    "amount": 250000,
+    "providers": {
+      "pay": {
+        "vinti4": "SISP · vinti4"
+      }
+    },
+    "digits": 2
+  },
+  "SL": {
+    "name": "Sierra Leone",
+    "currency": "SLE",
+    "languages": [
+      "en"
+    ],
+    "zone": "Africa/Freetown",
+    "prefix": "232",
+    "amount": 35000,
+    "providers": {
+      "pay": {
+        "orange-money": "Orange Money · Sierra Leone"
+      }
+    },
+    "digits": 2
+  },
+  "LR": {
+    "name": "Liberia",
+    "currency": "LRD",
+    "languages": [
+      "en"
+    ],
+    "zone": "Africa/Monrovia",
+    "prefix": "231",
+    "amount": 150000,
+    "providers": {
+      "pay": {
+        "momo-pay": "MTN · MoMo Pay"
+      }
+    },
+    "digits": 2
+  },
+  "SN": {
+    "name": "Sénégal",
+    "currency": "XOF",
+    "languages": [
+      "fr",
+      "en"
+    ],
+    "zone": "Africa/Dakar",
+    "prefix": "221",
+    "amount": 25000,
+    "providers": {
+      "pay": {
+        "orange-money": "Orange Money · Sénégal"
+      }
+    },
+    "digits": 0
+  }
+}

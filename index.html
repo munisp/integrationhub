@@ -1,0 +1,16 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>NewWave • Integration Hub</title><link rel="stylesheet" href="/app.css"><script src="/language.js" defer></script><script src="/app.js" defer></script></head>
+<body><header><div class="wrap row"><div class="logo"><svg viewBox="0 0 40 30" width="38" aria-hidden="true"><path d="M1 21L12 6l9 17L32 8M10 26l3-5m11-11 5-8" stroke="#51dec9" stroke-width="5" fill="none"/></svg>NewWave</div><span class="brand">Integration Hub</span><div class="grow"></div><b class="badge">SIMULATION ONLY</b><span class="where" id="where">Local session</span></div></header>
+<main class="wrap"><div class="row top"><div><small id="zone"></small><h1>Integration Hub</h1><p>Synthetic scenarios only. No live provider calls.</p></div><div class="grow"></div><div class="choice"><label for="market">Market</label><select id="market"></select></div><div class="choice"><label for="language">Language</label><select id="language"></select></div><a id="twin" class="primary" style="padding:10px 16px;border-radius:8px;text-decoration:none" href="/m/ST/finance">Financial twin</a><button id="reset">Reset market</button></div>
+<nav id="apps" aria-label="Applications"></nav>
+<div class="layout"><aside><small id="providerCount"></small><div id="providers"></div></aside>
+<section class="work"><div class="row"><span class="kind" id="kind"></span><h2 id="service"></h2><div class="grow"></div><span id="mode" class="chip"></span></div>
+<div class="row route"><b id="method"></b><code id="url"></code><button id="copy">Copy base URL</button></div>
+<div class="row field"><label for="case">Simulated outcome</label><select id="case"></select><span class="grow"></span><button id="fresh">New request</button></div>
+<div class="pair"><div><div class="row"><small>Request body</small><span class="grow"></span><span class="sub" id="key"></span></div><textarea id="body" spellcheck="false" aria-label="Synthetic JSON request body"></textarea></div>
+<div><div class="row"><small>Provider response</small><span class="grow"></span><span id="status" role="status"></span></div><pre id="reply">Run a request to inspect the response.</pre></div></div>
+<div class="row action"><button id="run" class="primary">Send simulation →</button><button id="retry">Retry same key</button><span class="grow"></span><span id="elapsed" class="sub"></span></div>
+<div id="lookup" class="row"></div><details><summary>Adapter details</summary><p id="src"></p></details></section></div>
+<section class="list"><div class="row"><h2>Callback queue</h2><span class="chip" id="counts"></span><span class="grow"></span><span class="sub" id="receiver"></span></div><div id="callbacks"></div></section>
+<section class="list"><div class="row"><h2>Session activity</h2><span class="grow"></span><button id="export">Export trace</button></div><div id="events"></div></section>
+<footer>Test data only. Simulation does not verify connectivity or authorize release.</footer>
+</main><dialog id="clear"><h2>Clear this market?</h2><p>Other markets are unaffected.</p><div class="row"><button id="cancel">Cancel</button><button id="erase" class="primary">Clear records</button></div></dialog></body></html>
