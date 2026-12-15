@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+.venv/
+.env
+.env.*
+*.sqlite*
+*.db
+*.db-*
+*.log
+private-demo/
+*simulation-trace.json
+.DS_Store
