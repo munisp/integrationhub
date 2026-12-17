@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#191919">
+  <title>Integration Hub • External release control plane</title>
+  <link rel="manifest" href="/release.webmanifest">
+  <link rel="icon" href="/release-icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/release-icon-192.png">
+  <link rel="stylesheet" href="/release.css">
+  <script src="/release.js" defer></script>
+</head>
+<body>
+  <header class="release-header">
+    <div class="header-line">
+      <a class="release-brand" href="/m/ST/" aria-label="Return to Integration Hub">
+        <svg viewBox="0 0 40 30" width="35" aria-hidden="true"><path d="M1 21L12 6l9 17L32 8M10 26l3-5m11-11 5-8" stroke="currentColor" stroke-width="4" fill="none"/></svg>
+        <span>NewWave</span>
+      </a>
+      <span class="header-divider"></span>
+      <span class="header-product">Integration Hub / Release evidence</span>
+      <nav aria-label="Workspace links">
+        <a href="/m/ST/">Provider console</a>
+        <a href="/m/ST/finance">Financial twin</a>
+        <a href="/release" aria-current="page">Release gates</a>
+      </nav>
+      <span class="local-badge">LOCAL CONTROL PLANE</span>
+    </div>
+  </header>
+
+  <main>
+    <section class="release-intro" aria-labelledby="pageTitle">
+      <div>
+        <p class="eyebrow">EXTERNAL DEPENDENCIES / EVIDENCE / INDEPENDENT REVIEW</p>
+        <h1 id="pageTitle">Release control plane<span>.</span></h1>
+        <p class="intro-copy">Move external acceptance out of project checklists. Bind every result to an immutable release target, then keep execution, evidence, and independent approval separate.</p>
+      </div>
+      <div class="release-actions">
+        <label for="releaseSelect">Release target</label>
+        <select id="releaseSelect" aria-label="Selected release"></select>
+        <button id="newRelease">Register release</button>
+        <button id="exportRelease">Export evidence</button>
+        <button id="installPwa" hidden>Install app</button>
+      </div>
+    </section>
+
+    <section id="modeBanner" class="mode-banner" aria-live="polite"></section>
+
+    <section class="release-target" aria-label="Immutable release binding">
+      <div><span>COMMIT</span><code id="targetCommit">—</code></div>
+      <div><span>IMAGE</span><code id="targetImage">—</code></div>
+      <div><span>TARGET</span><code id="targetUrl">—</code></div>
+      <div><span>OWNER</span><code id="targetOwner">—</code></div>
+    </section>
+
+    <section class="release-summary" aria-label="Release evidence summary">
+      <div><strong id="sumBlocked">18</strong><span>Blocked</span></div>
+      <div><strong id="sumRunning">0</strong><span>Executing</span></div>
+      <div><strong id="sumReview">0</strong><span>Awaiting review</span></div>
+      <div><strong id="sumComplete">0</strong><span>Evidence complete</span></div>
+      <div class="summary-state"><span>RELEASE STATE</span><strong id="releaseState">BLOCKED</strong><small id="auditState">Audit pending</small></div>
+    </section>
+
+    <div class="gate-toolbar">
+      <div class="gate-filters" role="group" aria-label="Filter release gates">
+        <button data-filter="all" class="selected" aria-pressed="true">All gates</button>
+        <button data-filter="blocked" aria-pressed="false">Blocked</button>
+        <button data-filter="review" aria-pressed="false">Review</button>
+        <button data-filter="complete" aria-pressed="false">Complete</button>
+      </div>
+      <label class="gate-search"><span>Find dependency</span><input id="gateSearch" type="search" placeholder="EHR, recovery, hash lock…"></label>
+      <span id="gateCount" class="gate-count"></span>
+    </div>
+
+    <div class="control-layout">
+      <section class="gate-board" aria-labelledby="gateTitle">
+        <div class="section-heading"><h2 id="gateTitle">External release gates</h2><p>Execution success is not acceptance. Every gate requires current evidence and an authorized independent decision.</p></div>
+        <div class="gate-head" aria-hidden="true"><span>Dependency</span><span>Scope</span><span>State</span><span>Latest activity</span></div>
+        <div id="gateRows"></div>
+      </section>
+      <aside id="inspector" class="inspector" aria-label="Release gate inspector">
+        <div class="inspector-empty"><span>INSPECTOR</span><h2>Select a release gate</h2><p>Start an external attempt, submit gate-specific evidence, and route it to an independent reviewer.</p></div>
+      </aside>
+    </div>
+
+    <section class="audit-section" aria-labelledby="auditTitle">
+      <div class="section-heading"><p class="eyebrow">APPEND-ONLY COORDINATION HISTORY</p><h2 id="auditTitle">Evidence and review timeline</h2><p>The chain detects accidental history corruption. Preserve the exported head externally for stronger tamper evidence.</p></div>
+      <div id="auditTimeline"></div>
+    </section>
+  </main>
+
+  <footer>
+    <b>No deployment or release authorization is performed.</b>
+    <span>Local rehearsal approvals have no production credit. Real releases require HMAC-authenticated independent reviewers.</span>
+  </footer>
+
+  <dialog id="releaseDialog" aria-labelledby="registerTitle">
+    <form id="releaseForm">
+      <div class="dialog-head"><div><p class="eyebrow">IMMUTABLE TARGET</p><h2 id="registerTitle">Register a release</h2></div><button type="button" id="closeRelease" aria-label="Close">Close</button></div>
+      <p>Create a new target for each commit, image, or environment change. Existing evidence is never copied forward.</p>
+      <div class="form-grid">
+        <label>Project slug<input name="project" value="medopsglobal" pattern="[a-z0-9][a-z0-9-]{1,63}" maxlength="64" required></label>
+        <label>Release name<input name="name" value="External release rehearsal copy" minlength="3" maxlength="120" required></label>
+        <label class="wide">Full commit SHA<input name="commit" value="0000000000000000000000000000000000000000" pattern="[0-9a-fA-F]{40}" minlength="40" maxlength="40" required></label>
+        <label class="wide">Immutable container image<input name="image" value="medopsglobal@sha256:0000000000000000000000000000000000000000000000000000000000000000" minlength="20" maxlength="500" required></label>
+        <label class="wide">HTTPS release target<input name="target" type="url" value="https://staging.example.invalid" maxlength="1000" required></label>
+        <label>Release owner<input name="owner" value="local.operator" minlength="3" maxlength="120" required></label>
+        <label class="check-label"><input name="synthetic" type="checkbox" checked> Rehearsal target with no production credit</label>
+      </div>
+      <p id="releaseFormStatus" class="form-status" role="alert"></p>
+      <div class="dialog-actions"><button type="button" id="cancelRelease">Cancel</button><button class="primary" type="submit">Register immutable target</button></div>
+    </form>
+  </dialog>
+  <div id="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>

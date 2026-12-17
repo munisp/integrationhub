@@ -12,6 +12,38 @@ Extract the archive and run `python3 -B start.py` or on Windows `py -3 -B start.
 4. Run net settlement in Ledger & settlement or schedule a window and advance the clock. Observe both reserve balances. An insufficient reserve blocks the whole batch. Add synthetic reserves under Banks & accounts and retry. For immediate gross settlement use a new reference with the success scenario. Settled transfers are final within the model. Unsettled confirmed credits can be reversed if the beneficiary has enough available funds.
 5. Under Open banking grant Paygate balance access to A1 for two minutes. Read, advance two minutes and retry. Access expires. Repeat with history and revoke the grant. Switch to Senegal to see whole XOF amounts and a fresh workspace. Switching back restores the previous market. Reset clears both financial and provider simulations in that market.
 
+## External release control plane
+
+Open **Release gates** in the provider console, or visit `/release` directly. This separate workspace externalizes project dependencies into immutable release targets, execution attempts, typed evidence, and independent decisions. It does not mix release evidence into financial or provider simulations.
+
+The built-in **External release rehearsal** starts with 18 blocked gates:
+
+- Live EHR, clearinghouse, payer, merchant, and production TigerBeetle acceptance.
+- Official CMS/MY2026 package tests plus independent clinical, coding, and actuarial approvals.
+- Independent HIPAA, privacy, and security sign-offs.
+- Production-like capacity: at least 5,000 users, three tenants, 300 seconds, zero errors, and p95 at most 2,000 ms.
+- Independently reviewed multi-region restoration: RPO at most 300 seconds, RTO at most 1,800 seconds, financial reconciliation, and zero duplicate postings.
+- Successful remote GitHub CodeQL and Trivy runs bound to the release commit and exact image.
+- Framework-compatible mobile remediation with zero remaining high, critical, or moderate advisories and passing tests/native bundles.
+- Full transitive Python hash locking, clean installation, dependency auditing, and immutable-reference gates.
+
+### Rehearse the complete workflow
+
+1. Select a gate and register an execution attempt with its responsible operator, executor, and external run reference.
+2. Inspect the prefilled evidence structure. These values are examples, never execution proof. Submit them only for rehearsal, or replace them with actual observed results.
+3. The validator checks the gate schema, release commit/image/target, HTTPS artifact location, SHA-256 digest, observation time, and gate-specific thresholds. Secret-bearing fields are rejected.
+4. Accept or reject as `independent.reviewer`. Rehearsal approval is deliberately stored as `accepted_demo` and `demo-unauthenticated`; it has no production credit.
+5. Rejected or expired evidence requires a new attempt and artifact. A changed commit, image, or target requires a newly registered release; evidence never carries forward.
+6. Export the complete evidence package. The append-only coordination history is hash-chained and checked on every snapshot. Preserve its exported head externally for stronger tamper evidence.
+
+### Real-target review boundary
+
+A non-rehearsal release requires a full commit SHA, immutable container digest, real HTTPS target, and real external evidence location. Its reviews cannot be accepted with the browser's demo reviewer. Configure reviewer keys outside the database with `INTEGRATIONHUB_REVIEWER_KEYS`, keyed by reviewer ID and containing a base64 32-byte key plus authorized scopes. Real review requests require `X-Reviewer-Id`, `X-Reviewer-Timestamp`, `X-Reviewer-Nonce`, and `X-Reviewer-Signature`. The service verifies HMAC-SHA256 over the exact raw request, enforces a five-minute timestamp window and one-time nonce, and requires independence from both release owner and evidence submitter. See **API.md** for the canonical signature contract.
+
+`production_ready=true` means all current evidence has authenticated, scoped acceptance; it does not authorize deployment. `release_authorized` deliberately remains false. The current server still binds to loopback and is not an Internet-facing identity or approval service. Put real review traffic behind an approved authenticated gateway only after a separate production security review.
+
+The release workspace is an installable PWA. Its service worker caches only the static release shell, never evidence APIs or review responses. Offline mode restores the interface shell but cannot execute or review evidence.
+
 ## What the eight features actually model
 
 - Virtual banks and customer accounts use synthetic deposits, reserves and holds. ST uses the five institution labels in the country pack. Other markets start with three fictional banks.
@@ -77,7 +109,7 @@ Client fixtures are local approximations based on selected application code path
 
 ## Tests
 
-Run `python3 -B -m unittest discover -v`. For browser tests use Python Playwright with Chromium and run `python3 -B check_hub.py` and `python3 -B check_ui.py`. CHROME_BIN optionally selects a local Chromium executable. Browser tests exercise the local console. No native application checks or real external calls are included in these counts.
+Run `python3 -B -m unittest discover -v`. For browser tests use Python Playwright with Chromium and run `python3 -B check_hub.py`, `python3 -B check_ui.py`, `python3 -B check_finance.py`, and `python3 -B check_release.py`. CHROME_BIN optionally selects a local Chromium executable. Browser tests exercise the local consoles and release PWA. No native application checks or real external calls are included in these counts. Release unit suites additionally exercise all 18 evidence validators, real-target HMAC signatures and scopes, replay prevention, expiry, persistence, and audit tamper detection.
 
 ## Public references for names and categories only
 

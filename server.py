@@ -1,5 +1,6 @@
 """NewWave integration lab. Use disposable synthetic data only. Python 3.11+."""
 import finance
+import releases as release_control
 from market import REGISTRY, Market
 import argparse, hashlib, hmac, http.client, json, os, re, secrets, sqlite3, threading, time
 from contextlib import contextmanager
@@ -144,8 +145,10 @@ class Hub:
    filename=directory/(code+'.sqlite') if directory else ':memory:'
    profiles=native if code=='LAB' else {app:Market(code,app,m) for app,m in native.items()}
    self.engines[code]=Engine(filename,profiles)
+  self.release_store=release_control.ReleaseStore(directory/'release-evidence.sqlite' if directory else ':memory:')
  def close(self):
   for e in self.engines.values():e.db.close()
+  self.release_store.close()
 
 class Handler(BaseHTTPRequestHandler):
  def log_message(self,*args):pass
@@ -171,7 +174,19 @@ class Handler(BaseHTTPRequestHandler):
    if p.netloc or p.scheme or not p.path.startswith('/'):raise ValueError
    code="LAB"
    engine=self.server.engine
-   if isinstance(engine,Hub):
+   hub=engine if isinstance(engine,Hub) else None
+   if hub:
+    release_assets={'/release':('release.html','text/html'),'/release/':('release.html','text/html'),'/release.js':('release.js','text/javascript'),'/release.css':('release.css','text/css'),'/release.webmanifest':('release.webmanifest','application/manifest+json'),'/release-sw.js':('release-sw.js','text/javascript'),'/release-icon.svg':('release-icon.svg','image/svg+xml'),'/release-icon-192.png':('release-icon-192.png','image/png'),'/release-icon-512.png':('release-icon-512.png','image/png')}
+    if method=='GET' and p.path in release_assets:
+     filename,mime=release_assets[p.path]
+     return self.send(200,(BASE/filename).read_bytes(),mime=mime)
+    if method=='GET' and p.path=='/release/api/state':
+     query=dict(parse_qsl(p.query))
+     return self.send(200,hub.release_store.state(query.get('release_id')))
+    if method=='GET' and p.path=='/release/api/export':
+     query=dict(parse_qsl(p.query))
+     data=hub.release_store.state(query.get('release_id'))
+     return self.send(200,data,{'Content-Disposition':'attachment; filename="'+data['release']['project']+'-release-evidence.json"'})
     if method=='GET' and p.path=='/api/markets':
      return self.send(200,dict(markets=REGISTRY,mode='simulation',catalogs={code:list(e.catalog) for code,e in engine.engines.items()}))
     code='LAB'
@@ -198,6 +213,16 @@ class Handler(BaseHTTPRequestHandler):
    elif mime in ('application/x-ndjson','application/ndjson'):body={'ndjson':raw}
    else:body=json.loads(raw)
    if not isinstance(body,dict):raise ValueError
+   if method=='POST' and p.path.startswith('/release/api/') and hub:
+    if mime!='application/json':raise ValueError
+    try:
+     if p.path=='/release/api/releases':result=hub.release_store.create_release(body);status=201
+     elif p.path=='/release/api/attempts':result=hub.release_store.start_attempt(body);status=201
+     elif p.path=='/release/api/evidence':result=hub.release_store.submit_evidence(body);status=201
+     elif p.path=='/release/api/review':result=hub.release_store.review(body,self.headers,raw.encode());status=200
+     else:return self.send(404,fault('unknown release action'))
+     return self.send(status,result)
+    except ValueError as error:return self.send(422,{'error':str(error),'accepted':False})
    if method=='POST' and p.path.startswith('/finance/'):
     if mime!='application/json':raise ValueError
     return self.send(*finance.command(engine,code,p.path[9:],body))
