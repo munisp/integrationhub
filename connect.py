@@ -721,15 +721,18 @@ class Connect:
                              country={'PT': 'PT', 'US': 'US', 'NG': 'NG'}.get(cfg.get('market', 'US'), 'US'),
                              default_currency={'PT': 'eur', 'NG': 'ngn'}.get(cfg.get('market'), 'usd'))
         if method == 'GET' and route in ('/v1/payment_intents', '/v1/charges', '/v1/balance_transactions'):
-            items = self._stripe_objects(app)[route[4:]]
-            after = query.get('starting_after')
-            if after:
-                ids = [x['id'] for x in items]
-                items = items[ids.index(after) + 1:] if after in ids else []
+            items = self._stripe_objects(app)[route[4:]]  # newest first, as Stripe lists
+            ids = [x['id'] for x in items]
             try:
                 limit = max(1, min(100, int(query.get('limit', 10))))
             except ValueError:
                 limit = 10
+            before, after = query.get('ending_before'), query.get('starting_after')
+            if before:  # the page immediately NEWER than `before`, still newest first
+                newer = items[:ids.index(before)] if before in ids else []
+                return 200, dict(object='list', url=route, has_more=len(newer) > limit, data=newer[-limit:])
+            if after:
+                items = items[ids.index(after) + 1:] if after in ids else []
             return 200, dict(object='list', url=route, has_more=len(items) > limit, data=items[:limit])
         if method == 'POST' and route == '/v1/tax/calculations':
             # Tax is the app's own business: never invent a rate. Concierge falls back to the tenant's VAT setting.

@@ -274,6 +274,8 @@ class ConnectTest(unittest.TestCase):
         self.assertEqual((newest['metadata'], newest['amount_received'], newest['livemode'], newest['simulation']), ({'sale_reference': 'S-1'}, 1500, False, True))
         s, older = self.st('GET', '/v1/payment_intents?limit=10&starting_after=' + newest['id'])
         self.assertEqual([x['id'] for x in older['data']], [got['payment_intent']])
+        s, newer = self.st('GET', '/v1/payment_intents?limit=10&ending_before=' + got['payment_intent'])
+        self.assertEqual(([x['id'] for x in newer['data']], newer['has_more']), ([newest['id']], False))
         s, ch = self.st('GET', '/v1/charges?limit=100')
         s, bt = self.st('GET', '/v1/balance_transactions?limit=100')
         c = [x for x in ch['data'] if x['payment_intent'] == newest['id']][0]
