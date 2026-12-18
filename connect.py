@@ -651,6 +651,28 @@ class Connect:
                     success_url=d.get('success_url'), cancel_url=d.get('cancel_url'), created=int(p['created']),
                     url=None if paid else f"{self.public_url}/pay/{p['code']}", simulation=True)
 
+    def _stripe_objects(self, app):
+        """PaymentIntent, Charge and BalanceTransaction for every paid Stripe-format checkout, newest first. Every object
+        says livemode False and simulation True: these are never real money. Fees are 0 (the Hub does not invent fees)."""
+        out = {'payment_intents': [], 'charges': [], 'balance_transactions': []}
+        rows = self.db.execute("SELECT * FROM payments WHERE app=? AND rail='stripe' AND kind='checkout' AND status IN ('success','refunded') "
+                               "ORDER BY paid DESC, created DESC", (app,)).fetchall()
+        for p in rows:
+            d = json.loads(p['data'] or '{}')
+            pi = d.get('payment_intent') or ''
+            suffix = pi[len('pi_sim_'):] if pi.startswith('pi_sim_') else secrets.token_hex(10)
+            ch, txn, cur, t = 'ch_sim_' + suffix, 'txn_sim_' + suffix, (p['currency'] or 'usd').lower(), int(p['paid'] or p['created'])
+            meta = d.get('pi_metadata') or {}
+            common = dict(livemode=False, simulation=True, created=t, currency=cur)
+            out['payment_intents'].append(dict(common, id=pi, object='payment_intent', amount=p['amount'], amount_received=p['amount'],
+                                               status='succeeded', latest_charge=ch, metadata=meta))
+            out['charges'].append(dict(common, id=ch, object='charge', amount=p['amount'], amount_captured=p['amount'],
+                                       amount_refunded=p['amount'] if p['status'] == 'refunded' else 0, refunded=p['status'] == 'refunded',
+                                       paid=True, status='succeeded', payment_intent=pi, balance_transaction=txn, metadata=meta))
+            out['balance_transactions'].append(dict(common, id=txn, object='balance_transaction', amount=p['amount'], fee=0, net=p['amount'],
+                                                    status='available', type='charge', source=ch, reporting_category='charge'))
+        return out
+
     def _stripe(self, app, cfg, mode, method, route, query, body):
         err = lambda code, message, kind='invalid_request_error': (code, dict(error=dict(type=kind, message=message)))
         if method == 'POST' and route == '/v1/checkout/sessions':
@@ -669,10 +691,13 @@ class Connect:
             if not body.get('success_url'):
                 return err(400, 'Missing required param: success_url.')
             metadata = {k[len('metadata['):-1]: v for k, v in body.items() if k.startswith('metadata[') and k.endswith(']')}
+            pi_meta = {k[len('payment_intent_data[metadata]['):-1]: v for k, v in body.items()
+                       if k.startswith('payment_intent_data[metadata][') and k.endswith(']')}
             ref, code = 'cs_test_sim_' + secrets.token_hex(12), secrets.token_hex(8)
             self._new_payment(app, 'stripe', 'checkout', ref, amount, body.get('customer_email'), 'pending',
                               dict(success_url=body.get('success_url'), cancel_url=body.get('cancel_url'), metadata=metadata,
-                                   idem=idem, name=body.get('line_items[0][price_data][product_data][name]')), code)
+                                   idem=idem, name=body.get('line_items[0][price_data][product_data][name]'), pi_metadata=pi_meta,
+                                   client_reference_id=body.get('client_reference_id')), code)
             self.db.execute('UPDATE payments SET currency=? WHERE ref=?', (currency, ref))
             return 200, self._stripe_session(self.db.execute('SELECT * FROM payments WHERE ref=?', (ref,)).fetchone())
         if method == 'GET' and route.startswith('/v1/checkout/sessions/'):
@@ -690,6 +715,22 @@ class Connect:
             self.db.execute("UPDATE payments SET status='refunded' WHERE ref=?", (p['ref'],))
             return 200, dict(id='re_sim_' + secrets.token_hex(10), object='refund', amount=amount, currency=p['currency'].lower(),
                              payment_intent=pi, status='succeeded', created=int(now()), simulation=True)
+        if method == 'GET' and route == '/v1/account':
+            return 200, dict(id='acct_sim_' + hashlib.sha256(app.encode()).hexdigest()[:16], object='account', livemode=False, simulation=True,
+                             business_profile=dict(name=cfg.get('label', app)), charges_enabled=True, payouts_enabled=True,
+                             country={'PT': 'PT', 'US': 'US', 'NG': 'NG'}.get(cfg.get('market', 'US'), 'US'),
+                             default_currency={'PT': 'eur', 'NG': 'ngn'}.get(cfg.get('market'), 'usd'))
+        if method == 'GET' and route in ('/v1/payment_intents', '/v1/charges', '/v1/balance_transactions'):
+            items = self._stripe_objects(app)[route[4:]]
+            after = query.get('starting_after')
+            if after:
+                ids = [x['id'] for x in items]
+                items = items[ids.index(after) + 1:] if after in ids else []
+            try:
+                limit = max(1, min(100, int(query.get('limit', 10))))
+            except ValueError:
+                limit = 10
+            return 200, dict(object='list', url=route, has_more=len(items) > limit, data=items[:limit])
         if method == 'POST' and route == '/v1/tax/calculations':
             # Tax is the app's own business: never invent a rate. Concierge falls back to the tenant's VAT setting.
             return err(400, 'Stripe Tax is not simulated by the NewWave Integration Hub.')

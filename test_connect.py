@@ -263,6 +263,22 @@ class ConnectTest(unittest.TestCase):
         self.assertEqual((s, r['status'], r['amount']), (200, 'succeeded', 9000))
         self.assertEqual(self.st('POST', '/v1/refunds', {'payment_intent': got['payment_intent']})[0], 400)
         self.assertEqual(self.st('POST', '/v1/tax/calculations', {'currency': 'eur'})[0], 400)  # never invents tax
+        s, acct = self.st('GET', '/v1/account')
+        self.assertTrue(acct['id'].startswith('acct_sim_') and acct['livemode'] is False)
+        form2 = dict(form, **{'payment_intent_data[metadata][sale_reference]': 'S-1', 'line_items[0][price_data][unit_amount]': '1500'})
+        s, b2 = self.st('POST', '/v1/checkout/sessions', form2, idem='idem-2')
+        self.call('POST', '/pay/' + b2['url'].rsplit('/', 1)[1], form=dict(action='pay'))
+        s, pis = self.st('GET', '/v1/payment_intents?limit=1')
+        self.assertEqual((pis['object'], len(pis['data']), pis['has_more']), ('list', 1, True))
+        newest = pis['data'][0]
+        self.assertEqual((newest['metadata'], newest['amount_received'], newest['livemode'], newest['simulation']), ({'sale_reference': 'S-1'}, 1500, False, True))
+        s, older = self.st('GET', '/v1/payment_intents?limit=10&starting_after=' + newest['id'])
+        self.assertEqual([x['id'] for x in older['data']], [got['payment_intent']])
+        s, ch = self.st('GET', '/v1/charges?limit=100')
+        s, bt = self.st('GET', '/v1/balance_transactions?limit=100')
+        c = [x for x in ch['data'] if x['payment_intent'] == newest['id']][0]
+        b = [x for x in bt['data'] if x['source'] == c['id']][0]
+        self.assertEqual((c['paid'], c['amount_captured'], b['type'], b['fee'], b['net'], b['status']), (True, 1500, 'charge', 0, 1500, 'available'))
 
     def test_paystack_refund_and_currency(self):
         h = {'Authorization': 'Bearer ' + PS_KEY + '-ce'}
