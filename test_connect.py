@@ -7,6 +7,7 @@ import connect
 
 PS_KEY = 'sk_test_hub_nextgen'
 FW_KEY, FW_HASH = 'FLWSECK_TEST-hub-oak', 'fw-hash'
+ST_KEY, ST_WHSEC = 'sk_test_hub_concierge', 'whsec_hub_concierge'
 NIP_SECRET, NIP_WEBHOOK, NIP_KEY, INST = 'nip-secret', 'nip-webhook-secret', 'nip-api-key', '999058'
 
 
@@ -23,8 +24,14 @@ class Receiver(BaseHTTPRequestHandler):
         if Receiver.fail_next:
             Receiver.fail_next -= 1
             self.send_response(503); self.end_headers(); return
-        if self.path == '/webhooks/paystack':
-            ok = hmac.compare_digest(self.headers.get('x-paystack-signature', ''), hmac.new(PS_KEY.encode(), raw, hashlib.sha512).hexdigest())
+        if self.path in ('/webhooks/paystack', '/webhooks/paystack-ce'):
+            key = PS_KEY + ('-ce' if self.path.endswith('-ce') else '')
+            ok = hmac.compare_digest(self.headers.get('x-paystack-signature', ''), hmac.new(key.encode(), raw, hashlib.sha512).hexdigest())
+        elif self.path == '/v1/payments/stripe/webhook':
+            # Verified the way Concierge does: t=..,v1=HMAC-SHA256(secret, "{t}.{body}"), timestamp fresh.
+            parts = dict(x.split('=', 1) for x in self.headers.get('Stripe-Signature', '').split(','))
+            ok = abs(time.time() - int(parts.get('t', 0))) < 300 and hmac.compare_digest(
+                parts.get('v1', ''), hmac.new(ST_WHSEC.encode(), parts.get('t', '').encode() + b'.' + raw, hashlib.sha256).hexdigest())
         elif self.path == '/api/webhooks/flutterwave':
             ok = self.headers.get('verif-hash') == FW_HASH
         else:
@@ -42,6 +49,8 @@ class ConnectTest(unittest.TestCase):
         config = dict(public_url='https://hub.example', apps=dict(
             nextgen=dict(label='NextGen Insurance', paystack=dict(secret_key=PS_KEY, webhook_url=rx + '/webhooks/paystack')),
             oak=dict(label='OAK', flutterwave=dict(secret_key=FW_KEY, webhook_url=rx + '/api/webhooks/flutterwave', webhook_hash=FW_HASH)),
+            concierge=dict(label='Concierge', stripe=dict(secret_key=ST_KEY, webhook_secret=ST_WHSEC, webhook_url=rx + '/v1/payments/stripe/webhook'),
+                           paystack=dict(secret_key=PS_KEY + '-ce', webhook_url=rx + '/webhooks/paystack-ce')),
             kf=dict(label='KampusForce', flutterwave=dict(secret_key=FW_KEY + '-kf')),
             paygate=dict(label='Paygate', nibss=dict(secret_key=NIP_SECRET, institution_code=INST, nip_api_key=NIP_KEY,
                                                     webhook_url=rx + '/api/trpc/hostedCheckout.nipWebhook', webhook_secret=NIP_WEBHOOK))))
@@ -210,6 +219,45 @@ class ConnectTest(unittest.TestCase):
         self.assertFalse([w for w in self.c.state()['webhooks'] if w['ref'] == 'KF-ESCROW-1'])
         # one app cannot read another app's payments
         self.assertEqual(self.fw('GET', '/transactions/verify_by_reference?tx_ref=KF-ESCROW-1')[0], 400)
+
+
+    def st(self, method, path, form=None, idem=None, key=ST_KEY):
+        h = {'Authorization': 'Bearer ' + key, **({'Idempotency-Key': idem} if idem else {})}
+        return self.call(method, '/apps/concierge/stripe' + path, form=form, headers=h) if form else self.call(method, '/apps/concierge/stripe' + path, headers=h)
+
+    def test_stripe_checkout_webhook_refund(self):
+        Receiver.got.clear()
+        form = {'mode': 'payment', 'success_url': 'https://ce.example/site/tejo/?payment=received&session_id={CHECKOUT_SESSION_ID}',
+                'cancel_url': 'https://ce.example/site/tejo/?payment=cancelled', 'line_items[0][quantity]': '1',
+                'line_items[0][price_data][currency]': 'eur', 'line_items[0][price_data][unit_amount]': '9000',
+                'metadata[tenant_id]': 't-1', 'metadata[intent_id]': 'pi-1', 'customer_email': 'ana@example.com'}
+        s, a = self.st('POST', '/v1/checkout/sessions', form, idem='idem-1')
+        self.assertEqual((s, a['object'], a['payment_status'], a['amount_total'], a['currency']), (200, 'checkout.session', 'unpaid', 9000, 'eur'))
+        s, again = self.st('POST', '/v1/checkout/sessions', form, idem='idem-1')
+        self.assertEqual(again['id'], a['id'])  # same Idempotency-Key, same session
+        self.assertEqual(self.st('POST', '/v1/checkout/sessions', form, key='sk_wrong')[0], 401)
+        page = self.call('GET', '/pay/' + a['url'].rsplit('/', 1)[1])[1]
+        self.assertIn('€90.00', page)
+        s, page = self.call('POST', '/pay/' + a['url'].rsplit('/', 1)[1], form=dict(action='pay'))
+        self.assertIn('payment=received&amp;session_id=' + a['id'], page)
+        self.assertTrue(self.wait_for(lambda: any(g[0] == '/v1/payments/stripe/webhook' for g in Receiver.got)))
+        path, ok, ev = [g for g in Receiver.got if g[0] == '/v1/payments/stripe/webhook'][0]
+        self.assertTrue(ok)
+        self.assertEqual((ev['type'], ev['data']['object']['id'], ev['data']['object']['metadata']['tenant_id']), ('checkout.session.completed', a['id'], 't-1'))
+        s, got = self.st('GET', '/v1/checkout/sessions/' + a['id'])
+        self.assertEqual((got['payment_status'], got['status']), ('paid', 'complete'))
+        s, r = self.st('POST', '/v1/refunds', {'payment_intent': got['payment_intent']})
+        self.assertEqual((s, r['status'], r['amount']), (200, 'succeeded', 9000))
+        self.assertEqual(self.st('POST', '/v1/refunds', {'payment_intent': got['payment_intent']})[0], 400)
+        self.assertEqual(self.st('POST', '/v1/tax/calculations', {'currency': 'eur'})[0], 400)  # never invents tax
+
+    def test_paystack_refund_and_currency(self):
+        h = {'Authorization': 'Bearer ' + PS_KEY + '-ce'}
+        s, j = self.call('POST', '/apps/concierge/paystack/transaction/initialize', dict(email='a@b.co', amount=500000, currency='NGN', reference='CE-1'), h)
+        self.call('POST', '/pay/' + j['data']['access_code'], form=dict(action='pay'))
+        s, j = self.call('POST', '/apps/concierge/paystack/refund', dict(transaction='CE-1'), h)
+        self.assertEqual((s, j['data']['status'], j['data']['amount']), (200, 'processed', 500000))
+        self.assertEqual(self.call('POST', '/apps/concierge/paystack/refund', dict(transaction='CE-1'), h)[0], 400)
 
 
 if __name__ == '__main__':

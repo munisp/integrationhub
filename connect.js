@@ -2,11 +2,12 @@
 const $ = (id) => document.getElementById(id);
 const MODE_LABEL = {success: 'Approve', decline: 'Decline', pending: 'Leave pending', unavailable: 'Provider down (503)', 'rate-limit': 'Rate limited (429)', slow: 'Slow (2.5 s)'};
 const KIND_LABEL = {checkout: 'Card checkout', recurring: 'Recurring charge', 'virtual-account': 'Bank transfer account', transfer: 'Payout to bank'};
-const EVENT_LABEL = {'charge.success': 'Payment succeeded', 'charge.completed': 'Payment succeeded', 'transfer.completed': 'Payout finished', 'nip.paid': 'Transfer received', 'nip.expired': 'Account expired'};
-const RAIL_LABEL = {paystack: 'Card payments (Paystack format)', nibss: 'Bank transfers (NIBSS NIP format)', flutterwave: 'Card payments and payouts (Flutterwave format)'};
+const EVENT_LABEL = {'checkout.session.completed': 'Payment succeeded', 'charge.success': 'Payment succeeded', 'charge.completed': 'Payment succeeded', 'transfer.completed': 'Payout finished', 'nip.paid': 'Transfer received', 'nip.expired': 'Account expired'};
+const RAIL_LABEL = {paystack: 'Card payments (Paystack format)', nibss: 'Bank transfers (NIBSS NIP format)', flutterwave: 'Card payments and payouts (Flutterwave format)', stripe: 'Card payments (Stripe format)'};
 let state = null;
 const time = (t) => t ? new Date(t * 1000).toLocaleTimeString() : '';
-const money = (kobo, cur) => (cur === 'NGN' ? '₦' : '') + (Number(kobo || 0) / 100).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+const SYM = {NGN: '₦', EUR: '€', USD: '$', GBP: '£'};
+const money = (kobo, cur) => (SYM[cur] || (cur ? cur + ' ' : '')) + (Number(kobo || 0) / 100).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
 function el(tag, props = {}, kids = []) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(props)) { if (k === 'text') e.textContent = v; else if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else e.setAttribute(k, v); }

@@ -8,6 +8,7 @@ Two kinds of traffic:
       /apps/<app>/paystack/...   Paystack-shaped API (initialize, verify, charge_authorization, bank, bank/resolve)
       /apps/<app>/nibss/...      NIBSS NIP-shaped API (name enquiry, virtual accounts, session status)
       /apps/<app>/flutterwave/...  Flutterwave v3-shaped API (hosted payments, verify, banks, account resolve, transfers)
+      /apps/<app>/stripe/...     Stripe-shaped API (checkout sessions, session lookup, refunds); form-encoded like Stripe
     Each app authenticates with its own key from the config file, exactly as it would with the real provider.
   * Public checkout pages /pay/<code>, where the payer presses Pay or Decline.
 
@@ -43,7 +44,18 @@ TRANSFER_SECONDS = 5  # a payout in "Approve" mode settles this long after it is
 
 
 def rail_of(event):
-    return 'nibss' if event.startswith('nip.') else 'flutterwave' if event in ('charge.completed', 'transfer.completed') else 'paystack'
+    if event.startswith('nip.'):
+        return 'nibss'
+    if event in ('charge.completed', 'transfer.completed'):
+        return 'flutterwave'
+    return 'stripe' if event.startswith('checkout.session.') else 'paystack'
+
+
+SYMBOLS = {'NGN': '₦', 'EUR': '€', 'USD': '$', 'GBP': '£', 'GHS': 'GH₵', 'KES': 'KSh '}
+
+
+def money(minor, currency='NGN'):
+    return '{}{:,.2f}'.format(SYMBOLS.get((currency or 'NGN').upper(), (currency or '').upper() + ' '), int(minor) / 100)
 
 
 def major(kobo):
@@ -60,10 +72,6 @@ def iso(t):
 
 def packed(x):
     return json.dumps(x, separators=(',', ':'), ensure_ascii=False)
-
-
-def naira(kobo):
-    return '₦{:,.2f}'.format(int(kobo) / 100)
 
 
 def synthetic_name(account):
@@ -126,6 +134,8 @@ class Connect:
         if rail_of(event) == 'flutterwave':
             fw = cfg.get('flutterwave', {})
             return fw.get('webhook_url'), {'verif-hash': fw.get('webhook_hash', '')}, None
+        if rail_of(event) == 'stripe':
+            return (cfg.get('stripe') or {}).get('webhook_url'), {}, None
         ps = cfg.get('paystack', {})
         return ps.get('webhook_url'), {}, ps.get('secret_key', '')
 
@@ -141,6 +151,11 @@ class Connect:
         headers = dict(headers, **{'Content-Type': 'application/json', 'User-Agent': 'NewWave-IntegrationHub-Simulation'})
         if paystack_key is not None:
             headers['x-paystack-signature'] = hmac.new(paystack_key.encode(), raw, hashlib.sha512).hexdigest()
+        if rail_of(w['event']) == 'stripe':
+            # Stripe signs "{t}.{body}" and receivers reject stale timestamps, so every attempt is signed afresh.
+            t = str(int(now()))
+            secret = (self.apps.get(w['app'], {}).get('stripe') or {}).get('webhook_secret', '')
+            headers['Stripe-Signature'] = f"t={t},v1=" + hmac.new(secret.encode(), f'{t}.'.encode() + raw, hashlib.sha256).hexdigest()
         code, error = None, None
         if not url:
             error = 'no webhook address configured for this app'
@@ -190,10 +205,10 @@ class Connect:
                     pass
 
     # ── payments ─────────────────────────────────────────────────────────────
-    def _new_payment(self, app, rail, kind, ref, amount, email, status, data, code=None):
+    def _new_payment(self, app, rail, kind, ref, amount, email, status, data, code=None, currency='NGN'):
         pid = int(time.time() * 1000) % 10_000_000_000
         self.db.execute('INSERT INTO payments VALUES (?,?,?,?,?,?,?,?,?,?,?,NULL,?)',
-                        (ref, app, rail, kind, code, pid, amount, 'NGN', email, status, now(), packed(data)))
+                        (ref, app, rail, kind, code, pid, amount, currency, email, status, now(), packed(data)))
         return self.db.execute('SELECT * FROM payments WHERE ref=?', (ref,)).fetchone()
 
     def _paystack_tx(self, p, auth=None):
@@ -231,7 +246,20 @@ class Connect:
             if not p:
                 return None
             if p['status'] == 'pending':
-                if action == 'pay' and p['rail'] == 'flutterwave':
+                if p['rail'] == 'stripe':
+                    data = json.loads(p['data'] or '{}')
+                    if action == 'pay':
+                        data['payment_intent'] = 'pi_sim_' + secrets.token_hex(10)
+                        self.db.execute("UPDATE payments SET status='success', paid=?, data=? WHERE ref=?", (now(), packed(data), p['ref']))
+                        p = self.db.execute('SELECT * FROM payments WHERE ref=?', (p['ref'],)).fetchone()
+                        self.queue_webhook(p['app'], p['ref'], 'checkout.session.completed',
+                                           dict(id='evt_sim_' + secrets.token_hex(10), object='event', api_version='2024-06-20',
+                                                created=int(now()), livemode=False, type='checkout.session.completed',
+                                                data=dict(object=self._stripe_session(p))))
+                    elif action == 'decline':
+                        data['reason'] = 'Card declined by the payer on the simulated checkout'
+                        self.db.execute("UPDATE payments SET status='failed', data=? WHERE ref=?", (packed(data), p['ref']))
+                elif action == 'pay' and p['rail'] == 'flutterwave':
                     self.db.execute("UPDATE payments SET status='success', paid=? WHERE ref=?", (now(), p['ref']))
                     p = self.db.execute('SELECT * FROM payments WHERE ref=?', (p['ref'],)).fetchone()
                     self.queue_webhook(p['app'], p['ref'], 'charge.completed',
@@ -276,6 +304,10 @@ class Connect:
         elif rail == 'flutterwave':
             if headers.get('authorization', '') != 'Bearer ' + cfg['flutterwave'].get('secret_key', '\0'):
                 return 401, dict(status='error', message='Invalid authorization key', data=None)
+        elif rail == 'stripe':
+            if headers.get('authorization', '') != 'Bearer ' + cfg['stripe'].get('secret_key', '\0'):
+                return 401, dict(error=dict(type='invalid_request_error', message='Invalid API Key provided.'))
+            body = dict(body, _idem=headers.get('idempotency-key', ''))
         else:
             nib = cfg['nibss']
             if route in ('/nameenquiry', '/virtualaccounts'):
@@ -286,6 +318,8 @@ class Connect:
             elif not (nib.get('nip_api_key') and hmac.compare_digest(headers.get('x-nip-key', ''), nib['nip_api_key'])):
                 return 401, dict(error='Invalid NIP key')
         if mode == 'unavailable':
+            if rail == 'stripe':
+                return 503, dict(error=dict(type='api_error', message='Provider unavailable (simulated outage)'))
             return 503, dict(status='error' if rail == 'flutterwave' else False, message='Provider unavailable (simulated outage)')
         if mode == 'rate-limit':
             return 429, dict(status=False, message='Too many requests (simulated)')
@@ -311,7 +345,8 @@ class Connect:
             code = secrets.token_hex(8)
             self._new_payment(app, 'paystack', 'checkout', ref, amount, email, 'pending',
                               dict(callback_url=body.get('callback_url') or cfg['paystack'].get('callback_url'),
-                                   metadata=body.get('metadata') if isinstance(body.get('metadata'), dict) else {}), code)
+                                   metadata=body.get('metadata') if isinstance(body.get('metadata'), dict) else {}), code,
+                              currency=str(body.get('currency') or 'NGN').upper())
             return 200, dict(status=True, message='Authorization URL created',
                              data=dict(authorization_url=f'{self.public_url}/pay/{code}', access_code=code, reference=ref))
         if method == 'GET' and route.startswith('/transaction/verify/'):
@@ -342,6 +377,17 @@ class Connect:
                 self._succeed_card(p)
             p = self.db.execute('SELECT * FROM payments WHERE ref=?', (ref,)).fetchone()
             return 200, dict(status=True, message='Charge attempted', data=self._paystack_tx(p, code))
+        if method == 'POST' and route == '/refund':
+            p = self.db.execute("SELECT * FROM payments WHERE ref=? AND app=? AND rail='paystack'", (str(body.get('transaction', '')), app)).fetchone()
+            if not p or p['status'] != 'success':
+                return 400, dict(status=False, message='Transaction has not been completed, so it cannot be refunded' if p else 'Transaction not found')
+            amount = int(body.get('amount') or p['amount'])
+            if not 0 < amount <= p['amount']:
+                return 400, dict(status=False, message='Refund amount cannot be greater than transaction amount')
+            self.db.execute("UPDATE payments SET status='refunded' WHERE ref=?", (p['ref'],))
+            return 200, dict(status=True, message='Refund has been queued for processing',
+                             data=dict(transaction=dict(reference=p['ref'], amount=p['amount']), amount=amount, currency=p['currency'],
+                                       status='processed', refunded_at=iso(now())))
         if method == 'GET' and route == '/bank':
             return 200, dict(status=True, message='Banks retrieved',
                              data=[dict(id=i + 1, name=n, slug=n.lower().replace(' ', '-'), code=c, longcode='', currency='NGN',
@@ -498,6 +544,60 @@ class Connect:
                              meta=dict(page_info=dict(total=len(rows), current_page=1, total_pages=1)))
         return err(404, 'Endpoint not available in the simulation')
 
+    def _stripe_session(self, p):
+        d = json.loads(p['data'] or '{}')
+        paid = p['status'] in ('success', 'refunded')
+        return dict(id=p['ref'], object='checkout.session', mode='payment', livemode=False, amount_total=p['amount'],
+                    amount_subtotal=p['amount'], currency=(p['currency'] or 'eur').lower(), customer_email=p['email'],
+                    metadata=d.get('metadata') or {}, payment_intent=d.get('payment_intent'),
+                    payment_status='paid' if paid else 'unpaid', status='complete' if paid else ('expired' if p['status'] == 'expired' else 'open'),
+                    success_url=d.get('success_url'), cancel_url=d.get('cancel_url'), created=int(p['created']),
+                    url=None if paid else f"{self.public_url}/pay/{p['code']}", simulation=True)
+
+    def _stripe(self, app, cfg, mode, method, route, query, body):
+        err = lambda code, message, kind='invalid_request_error': (code, dict(error=dict(type=kind, message=message)))
+        if method == 'POST' and route == '/v1/checkout/sessions':
+            idem = body.pop('_idem', '')
+            if idem:
+                for p in self.db.execute("SELECT * FROM payments WHERE app=? AND rail='stripe' AND kind='checkout'", (app,)):
+                    if json.loads(p['data'] or '{}').get('idem') == idem:
+                        return 200, self._stripe_session(p)  # replay, as Stripe does for a repeated Idempotency-Key
+            try:
+                amount = int(body.get('line_items[0][price_data][unit_amount]')) * int(body.get('line_items[0][quantity]', 1))
+            except (TypeError, ValueError):
+                return err(400, 'Missing required param: line_items[0][price_data][unit_amount].')
+            currency = str(body.get('line_items[0][price_data][currency]', '')).upper()
+            if amount <= 0 or not currency:
+                return err(400, 'Invalid amount or currency.')
+            if not body.get('success_url'):
+                return err(400, 'Missing required param: success_url.')
+            metadata = {k[len('metadata['):-1]: v for k, v in body.items() if k.startswith('metadata[') and k.endswith(']')}
+            ref, code = 'cs_test_sim_' + secrets.token_hex(12), secrets.token_hex(8)
+            self._new_payment(app, 'stripe', 'checkout', ref, amount, body.get('customer_email'), 'pending',
+                              dict(success_url=body.get('success_url'), cancel_url=body.get('cancel_url'), metadata=metadata,
+                                   idem=idem, name=body.get('line_items[0][price_data][product_data][name]')), code)
+            self.db.execute('UPDATE payments SET currency=? WHERE ref=?', (currency, ref))
+            return 200, self._stripe_session(self.db.execute('SELECT * FROM payments WHERE ref=?', (ref,)).fetchone())
+        if method == 'GET' and route.startswith('/v1/checkout/sessions/'):
+            p = self.db.execute("SELECT * FROM payments WHERE ref=? AND app=? AND rail='stripe'", (route.rsplit('/', 1)[1], app)).fetchone()
+            return (200, self._stripe_session(p)) if p else err(404, 'No such checkout.session', 'invalid_request_error')
+        if method == 'POST' and route == '/v1/refunds':
+            pi = str(body.get('payment_intent', ''))
+            p = next((p for p in self.db.execute("SELECT * FROM payments WHERE app=? AND rail='stripe'", (app,))
+                      if pi and json.loads(p['data'] or '{}').get('payment_intent') == pi), None)
+            if not p:
+                return err(404, f"No such payment_intent: '{pi}'")
+            if p['status'] != 'success':
+                return err(400, 'Charge has already been refunded.' if p['status'] == 'refunded' else 'This PaymentIntent has not succeeded.')
+            amount = int(body.get('amount') or p['amount'])
+            self.db.execute("UPDATE payments SET status='refunded' WHERE ref=?", (p['ref'],))
+            return 200, dict(id='re_sim_' + secrets.token_hex(10), object='refund', amount=amount, currency=p['currency'].lower(),
+                             payment_intent=pi, status='succeeded', created=int(now()), simulation=True)
+        if method == 'POST' and route == '/v1/tax/calculations':
+            # Tax is the app's own business: never invent a rate. Concierge falls back to the tenant's VAT setting.
+            return err(400, 'Stripe Tax is not simulated by the NewWave Integration Hub.')
+        return err(404, 'Unrecognized request URL. This endpoint is not available in the simulation.')
+
     # ── console ──────────────────────────────────────────────────────────────
     def state(self):
         with self.lock:
@@ -506,8 +606,8 @@ class Connect:
             for name, cfg in self.apps.items():
                 mode, hold = self.setting(name)
                 apps.append(dict(id=name, label=cfg.get('label', name), market=cfg.get('market', 'NG'),
-                                 rails=[r for r in ('paystack', 'nibss', 'flutterwave') if r in cfg], mode=mode, hold=hold,
-                                 webhook=any((cfg.get(r) or {}).get('webhook_url') for r in ('paystack', 'nibss', 'flutterwave'))))
+                                 rails=[r for r in ('paystack', 'nibss', 'flutterwave', 'stripe') if r in cfg], mode=mode, hold=hold,
+                                 webhook=any((cfg.get(r) or {}).get('webhook_url') for r in ('paystack', 'nibss', 'flutterwave', 'stripe'))))
             payments = rows('SELECT ref, app, rail, kind, amount, currency, status, created, paid, data FROM payments ORDER BY created DESC LIMIT 100')
             for p in payments:
                 d = json.loads(p.pop('data') or '{}')
@@ -557,12 +657,15 @@ def checkout_page(connect, p, done=False):
     cfg = connect.apps.get(p['app'], {})
     label = html.escape(cfg.get('label', p['app']))
     email = p['email'] or ''
-    card = 'Test Mastercard •••• 2950' if p['rail'] == 'flutterwave' else 'Test Visa •••• 4081'
+    card = {'flutterwave': 'Test Mastercard •••• 2950', 'stripe': 'Test Visa •••• 4242'}.get(p['rail'], 'Test Visa •••• 4081')
     local, _, domain = email.partition('@')
     masked = html.escape(local[:2] + '•••@' + domain if domain else email)
     data = json.loads(p['data'] or '{}')
     back = data.get('callback_url') or ''
-    if back.startswith(('https://', 'http://')) and p['rail'] == 'flutterwave':
+    if p['rail'] == 'stripe':
+        target = data.get('success_url') if p['status'] == 'success' else data.get('cancel_url')
+        back = (target or '').replace('{CHECKOUT_SESSION_ID}', p['ref']) if (target or '').startswith(('https://', 'http://')) else ''
+    elif back.startswith(('https://', 'http://')) and p['rail'] == 'flutterwave':
         back = back + ('&' if '?' in back else '?') + 'status=' + ('successful' if p['status'] == 'success' else 'cancelled') \
             + '&tx_ref=' + p['ref'] + '&transaction_id=' + str(p['id'])
     elif back.startswith(('https://', 'http://')):
@@ -572,7 +675,7 @@ def checkout_page(connect, p, done=False):
     head = f"<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>Pay {label} | Simulation</title><style>{PAGE_CSS}</style>"
     if done and back and p['status'] in ('success', 'failed'):
         head += f"<meta http-equiv=refresh content='2;url={html.escape(back)}'>"
-    body = f"<div class=card><span class=sim>SIMULATION · NO REAL MONEY</span><p class=muted style='margin:16px 0 0'>Paying {label}</p><h1>{naira(p['amount'])}</h1>"
+    body = f"<div class=card><span class=sim>SIMULATION · NO REAL MONEY</span><p class=muted style='margin:16px 0 0'>Paying {label}</p><h1>{money(p['amount'], p['currency'])}</h1>"
     body += f"<dl><dt>Customer</dt><dd>{masked}</dd><dt>Reference</dt><dd>{html.escape(p['ref'])}</dd><dt>Card</dt><dd>{card}</dd></dl>"
     if p['status'] == 'pending':
         body += ("<form method=post class=row><button class=pay name=action value=pay>Pay now</button>"
@@ -633,17 +736,21 @@ class ConnectHandler(BaseHTTPRequestHandler):
                 route = '/' + '/'.join(parts[4:])
                 headers = {k.lower(): v for k, v in self.headers.items()}
                 try:
-                    body = json.loads(raw) if raw else {}
+                    if self.headers.get_content_type() == 'application/x-www-form-urlencoded':
+                        body = dict(parse_qsl(raw.decode(), keep_blank_values=True, max_num_fields=400))  # Stripe style
+                    else:
+                        body = json.loads(raw) if raw else {}
                     if not isinstance(body, dict):
                         raise ValueError
-                except ValueError:
-                    return self.send(400, dict(status=False, message='Invalid JSON body'))
+                except (ValueError, UnicodeError):
+                    return self.send(400, dict(status=False, message='Invalid request body'))
                 started = time.monotonic()
                 status, data = connect.handle(app, rail, self.command, route, dict(parse_qsl(u.query)), body, raw, headers)
                 call = self.command + ' ' + ('/transaction/verify/…' if route.startswith('/transaction/verify/') else
                                              '/transactions/…/verify' if route.startswith('/transactions/') and route.endswith('/verify') else
+                                             '/v1/checkout/sessions/…' if route.startswith('/v1/checkout/sessions/') else
                                              '/nip/session-status/…' if route.startswith('/nip/session-status/') else route)
-                ok = 200 <= status < 300 and data.get('status') not in (False, 'error') and data.get('responseCode', '00') == '00'
+                ok = 200 <= status < 300 and data.get('status') not in (False, 'error') and data.get('responseCode', '00') == '00' and 'error' not in data
                 connect.log(app, rail, call, status, started, 'ok' if ok else 'refused')
                 return self.send(status, data)
             return self.send(404, dict(status=False, message='Unknown route'))
