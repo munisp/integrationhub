@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NewWave | Connected apps</title>
+<link rel="stylesheet" href="finance.css"><script src="connect.js" defer></script>
+<style>
+.apps{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px;margin-bottom:6px}
+.apps article{padding:18px 20px}.apps h2{margin-bottom:2px}.apps .rails{color:#506c7c;font-size:13px}
+.apps label{margin-top:14px}.toggle{display:flex;align-items:center;gap:8px;font-weight:600;font-size:13px;margin-top:12px}
+.toggle input{width:18px;height:18px}.pill{display:inline-block;padding:2px 8px;border-radius:20px;font-size:12px;font-weight:650;background:#eef3f5;color:#365264}
+.pill.success,.pill.delivered,.pill.ok{background:#d9f3ec;color:#06614f}.pill.failed,.pill.refused,.pill.expired{background:#fbe3da;color:#8a3416}
+.pill.pending,.pill.queued,.pill.retrying{background:#fff1cc;color:#6b4a07}td button{padding:5px 10px;font-size:12px}
+td.err{max-width:260px;overflow:hidden;text-overflow:ellipsis;color:#8a3416}
+</style>
+</head>
+<body>
+<header><div class="wrap bar">
+<div class="brand"><svg aria-hidden="true" viewBox="0 0 40 30" width="37"><path d="M1 21L12 6l9 17L32 8M10 26l3-5m11-11 5-8" stroke="#51dec9" stroke-width="5" fill="none"/></svg>NewWave</div>
+<span class="divider">Integration Hub</span><span class="badge">SIMULATION ONLY</span>
+<a href="/m/NG/">Provider console</a><a href="/m/NG/finance">Financial twin</a><a href="/systems">Countries &amp; systems</a>
+</div></header>
+<main class="wrap">
+<div class="heading bar">
+<div><small>DEV APPS USING THE HUB</small><h1>Connected apps</h1><p>Real dev applications send their payment and bank calls here. Results go back to each app as signed webhooks. No real money moves.</p></div>
+</div>
+<div class="apps" id="apps"></div>
+<div class="bar strip"><button id="refresh">Refresh</button><span role="status" id="message">Connecting…</span></div>
+<article><div class="bar"><h2>Payments</h2><small>Card checkouts, recurring charges and bank-transfer accounts</small></div>
+<div class="scroll"><table><thead><tr><th>Created</th><th>App</th><th>Type</th><th>Reference</th><th>Amount</th><th>Status</th><th></th></tr></thead><tbody id="payments"></tbody></table></div></article>
+<article><div class="bar"><h2>Webhooks to apps</h2><small>Retried after 10 s, 30 s, 2 min, 10 min, 30 min</small></div>
+<div class="scroll"><table><thead><tr><th>Created</th><th>App</th><th>Event</th><th>Reference</th><th>Attempts</th><th>Status</th><th>Last reply</th><th></th></tr></thead><tbody id="webhooks"></tbody></table></div></article>
+<article><div class="bar"><h2>Calls from apps</h2><small>Most recent first. No customer data is stored here.</small></div>
+<div class="scroll"><table><thead><tr><th>Time</th><th>App</th><th>Call</th><th>HTTP</th><th>Time taken</th><th>Result</th></tr></thead><tbody id="activity"></tbody></table></div></article>
+<footer>NewWave Integration Hub · simulation only · synthetic names, cards and account numbers</footer>
+</main>
+</body>
+</html>

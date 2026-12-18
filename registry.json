@@ -209,5 +209,44 @@
       }
     },
     "digits": 0
+  },
+  "PT": {
+    "name": "Portugal",
+    "currency": "EUR",
+    "languages": [
+      "pt",
+      "en"
+    ],
+    "zone": "Europe/Lisbon",
+    "prefix": "351",
+    "amount": 10000,
+    "providers": {
+      "bank": {
+        "sibs-sct-inst": "SIBS · SEPA Instant (SCT Inst)",
+        "sepa-sct": "SEPA Credit Transfer (SCT)"
+      },
+      "pay": {
+        "mbway": "MB WAY",
+        "multibanco": "Multibanco (referência)"
+      }
+    },
+    "digits": 2
+  },
+  "US": {
+    "name": "United States",
+    "currency": "USD",
+    "languages": [
+      "en"
+    ],
+    "zone": "America/New_York",
+    "prefix": "1",
+    "amount": 10000,
+    "providers": {
+      "bank": {
+        "ach": "ACH (Nacha)",
+        "fednow": "FedNow"
+      }
+    },
+    "digits": 2
   }
 }
