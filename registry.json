@@ -231,5 +231,22 @@
       }
     },
     "digits": 2
+  },
+  "US": {
+    "name": "United States",
+    "currency": "USD",
+    "languages": [
+      "en"
+    ],
+    "zone": "America/New_York",
+    "prefix": "1",
+    "amount": 10000,
+    "providers": {
+      "bank": {
+        "ach": "ACH (Nacha)",
+        "fednow": "FedNow"
+      }
+    },
+    "digits": 2
   }
 }

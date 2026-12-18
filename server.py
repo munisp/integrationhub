@@ -154,14 +154,15 @@ def systems_state(hub,connect):
  apps=[]
  if connect:
   for name,cfg in connect.apps.items():
-   apps.append(dict(id=name,label=cfg.get('label',name),rails=[r for r in RAIL_MARKET if r in cfg]))
+   # Stripe serves whichever market the app is in (Concierge PT, healthpoint US); the other rails are national.
+   apps.append(dict(id=name,label=cfg.get('label',name),rails=[(r,cfg.get('market','PT') if r=='stripe' else RAIL_MARKET[r]) for r in RAIL_MARKET if r in cfg]))
  markets=[]
  for code,m in REGISTRY.items():
   e=hub.engines[code]
   markets.append(dict(code=code,name=m['name'],currency=m['currency'],zone=m['zone'],prefix=m['prefix'],languages=m['languages'],
    scenarios=sorted({d['name'] for d in e.catalog.values()}),systems=facts['markets'].get(code,{}).get('systems',[]),
    global_systems=[g for g in facts['global'] if code in g['markets']],
-   apps=[dict(a,rails=[r for r in a['rails'] if RAIL_MARKET[r]==code]) for a in apps if any(RAIL_MARKET[r]==code for r in a['rails'])]))
+   apps=[dict(a,rails=[r for r,mk in a['rails'] if mk==code]) for a in apps if any(mk==code for r,mk in a['rails'])]))
  return dict(mode='simulation',note=facts['_note'],markets=markets)
 class Handler(BaseHTTPRequestHandler):
  def log_message(self,*args):pass

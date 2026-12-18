@@ -12,7 +12,8 @@
       ],
       "hub": "Connected-apps rail 'stripe': checkout sessions, session lookup, refunds, signed checkout.session.completed. Tax calculation is refused on purpose (apps use their own VAT).",
       "markets": [
-        "PT"
+        "PT",
+        "US"
       ]
     },
     {
@@ -322,6 +323,31 @@
             "A payment reference is an entity number, a reference number and an amount, paid at an ATM or in home banking"
           ],
           "hub": "Console scenario only (no connected app uses Multibanco references yet)."
+        }
+      ]
+    },
+    "US": {
+      "systems": [
+        {
+          "id": "ach",
+          "name": "ACH",
+          "operator": "Nacha rules; the Federal Reserve (FedACH) and The Clearing House (EPN) operate it",
+          "kind": "Batch bank transfer",
+          "facts": [
+            "Accounts are identified by a 9-digit routing number and an account number",
+            "Settles in batches on business days; same-day ACH is available"
+          ],
+          "hub": "Console scenario only (no connected app uses ACH yet)."
+        },
+        {
+          "id": "fednow",
+          "name": "FedNow",
+          "operator": "Federal Reserve",
+          "kind": "Instant bank transfer",
+          "facts": [
+            "Instant credit transfers between participating banks, every day, around the clock (launched July 2023)"
+          ],
+          "hub": "Console scenario only."
         }
       ]
     }
