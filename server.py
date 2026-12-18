@@ -1,5 +1,5 @@
 """NewWave integration lab. Use disposable synthetic data only. Python 3.11+."""
-import finance
+import finance, connect as connected
 from market import REGISTRY, Market
 import argparse, hashlib, hmac, http.client, json, os, re, secrets, sqlite3, threading, time
 from contextlib import contextmanager
@@ -184,7 +184,10 @@ class Handler(BaseHTTPRequestHandler):
    if method=='GET':
     if p.path=='/api/state':return self.send(200,engine.snapshot())
     if p.path=='/finance/state':return self.send(*finance.command(engine,code,'state',{}))
-    assets={'/finance':('finance.html','text/html'),'/finance.js':('finance.js','text/javascript'),'/finance.css':('finance.css','text/css'),'/language.js':('language.js','text/javascript'),'/':('index.html','text/html'),'/app.js':('app.js','text/javascript'),'/app.css':('app.css','text/css')}
+    if p.path=='/connect/state':
+     c=getattr(self.server,'connect',None)
+     return self.send(200,c.state()) if c else self.send(404,fault('no connected apps configured'))
+    assets={'/connect':('connect.html','text/html'),'/connect.js':('connect.js','text/javascript'),'/finance':('finance.html','text/html'),'/finance.js':('finance.js','text/javascript'),'/finance.css':('finance.css','text/css'),'/language.js':('language.js','text/javascript'),'/':('index.html','text/html'),'/app.js':('app.js','text/javascript'),'/app.css':('app.css','text/css')}
     if p.path in assets:
      filename,mime=assets[p.path]
      return self.send(200,(BASE/filename).read_bytes(),mime=mime)
@@ -198,6 +201,10 @@ class Handler(BaseHTTPRequestHandler):
    elif mime in ('application/x-ndjson','application/ndjson'):body={'ndjson':raw}
    else:body=json.loads(raw)
    if not isinstance(body,dict):raise ValueError
+   if method=='POST' and p.path=='/connect/action':
+    c=getattr(self.server,'connect',None)
+    if not c or mime!='application/json':raise ValueError
+    return self.send(200,c.action(body))
    if method=='POST' and p.path.startswith('/finance/'):
     if mime!='application/json':raise ValueError
     return self.send(*finance.command(engine,code,p.path[9:],body))
@@ -224,10 +231,16 @@ if __name__=='__main__':
  parser=argparse.ArgumentParser()
  parser.add_argument('--port',type=int,default=8765)
  parser.add_argument('--data-dir',help='Optional private directory for per-market SQLite files')
+ parser.add_argument('--connect-config',help='Connected-apps JSON (see connect.py). Starts the app listener.')
+ parser.add_argument('--connect-port',type=int,default=8090)
  args=parser.parse_args()
  os.umask(0o077)
  hub=Hub(args.data_dir)
  httpd=serve(hub,args.port)
+ if args.connect_config:
+  httpd.connect=connected.load(args.connect_config,args.data_dir)
+  connected.serve(httpd.connect,'0.0.0.0',args.connect_port)
+  print(f'Connected apps: {", ".join(httpd.connect.apps)} on port {args.connect_port}',flush=True)
  print(f'NewWave Integration Hub • SIMULATION ONLY • http://127.0.0.1:{httpd.server_port}/m/ST/',flush=True)
  try:httpd.serve_forever()
  except KeyboardInterrupt:pass
