@@ -147,6 +147,22 @@ class Hub:
  def close(self):
   for e in self.engines.values():e.db.close()
 
+RAIL_MARKET={'paystack':'NG','nibss':'NG','flutterwave':'NG','stripe':'PT','sepa':'PT','mbway':'PT'}
+def systems_state(hub,connect):
+ # Countries and systems: registry + public facts (systems.json) + console scenarios + which connected apps use which rail.
+ facts=json.loads((BASE/'systems.json').read_text())
+ apps=[]
+ if connect:
+  for name,cfg in connect.apps.items():
+   apps.append(dict(id=name,label=cfg.get('label',name),rails=[r for r in RAIL_MARKET if r in cfg]))
+ markets=[]
+ for code,m in REGISTRY.items():
+  e=hub.engines[code]
+  markets.append(dict(code=code,name=m['name'],currency=m['currency'],zone=m['zone'],prefix=m['prefix'],languages=m['languages'],
+   scenarios=sorted({d['name'] for d in e.catalog.values()}),systems=facts['markets'].get(code,{}).get('systems',[]),
+   global_systems=[g for g in facts['global'] if code in g['markets']],
+   apps=[dict(a,rails=[r for r in a['rails'] if RAIL_MARKET[r]==code]) for a in apps if any(RAIL_MARKET[r]==code for r in a['rails'])]))
+ return dict(mode='simulation',note=facts['_note'],markets=markets)
 class Handler(BaseHTTPRequestHandler):
  def log_message(self,*args):pass
  def send(self,status,data,headers=None,mime='application/json'):
@@ -172,6 +188,11 @@ class Handler(BaseHTTPRequestHandler):
    code="LAB"
    engine=self.server.engine
    if isinstance(engine,Hub):
+    if method=='GET' and p.path in ('/systems','/systems.js'):
+     f,m={'/systems':('systems.html','text/html'),'/systems.js':('systems.js','text/javascript')}[p.path]
+     return self.send(200,(BASE/f).read_bytes(),mime=m)
+    if method=='GET' and p.path=='/systems/state':
+     return self.send(200,systems_state(engine,getattr(self.server,'connect',None)))
     if method=='GET' and p.path=='/api/markets':
      return self.send(200,dict(markets=REGISTRY,mode='simulation',catalogs={code:list(e.catalog) for code,e in engine.engines.items()}))
     code='LAB'

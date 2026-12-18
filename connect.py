@@ -9,6 +9,11 @@ Two kinds of traffic:
       /apps/<app>/nibss/...      NIBSS NIP-shaped API (name enquiry, virtual accounts, session status)
       /apps/<app>/flutterwave/...  Flutterwave v3-shaped API (hosted payments, verify, banks, account resolve, transfers)
       /apps/<app>/stripe/...     Stripe-shaped API (checkout sessions, session lookup, refunds); form-encoded like Stripe
+      /apps/<app>/sepa/...       Portuguese bank (SIBS) SEPA API: Verification of Payee, SEPA Instant credit transfers
+      /apps/<app>/mbway/...      MB WAY transfers to a Portuguese mobile number
+    NIBSS additionally offers /fundstransfer and /tsq (NIP funds transfer and transaction status query).
+    Test patterns (documented on /systems): an account or phone ending 0000 does not exist / does not match;
+    an IBAN ending 1111 is a close match in Verification of Payee.
     Each app authenticates with its own key from the config file, exactly as it would with the real provider.
   * Public checkout pages /pay/<code>, where the payer presses Pay or Decline.
 
@@ -41,6 +46,24 @@ FLW_BANKS = [(c, n) for c, n in BANKS if c not in ("50211", "999992", "999991", 
     [("090267", "Kuda Microfinance Bank"), ("100004", "OPay"), ("100033", "PalmPay"), ("090405", "Moniepoint Microfinance Bank")]
 FLW_BANK_NAMES = dict(FLW_BANKS)
 TRANSFER_SECONDS = 5  # a payout in "Approve" mode settles this long after it is queued
+
+
+IBAN_LENGTHS = {'PT': 25, 'ES': 24, 'FR': 27, 'DE': 22, 'IT': 27, 'NL': 18, 'BE': 16, 'IE': 22, 'LU': 20, 'AT': 20}
+
+
+def iban_ok(iban):
+    """ISO 13616 check: country length where known, then mod-97 == 1."""
+    s = (iban or '').replace(' ', '').upper()
+    if not (15 <= len(s) <= 34 and s[:2].isalpha() and s[2:4].isdigit() and s[4:].isalnum()):
+        return None
+    if IBAN_LENGTHS.get(s[:2], len(s)) != len(s):
+        return None
+    digits = ''.join(str(int(ch, 36)) for ch in s[4:] + s[:4])
+    return s if int(digits) % 97 == 1 else None
+
+
+def mask(account):
+    return account[:4] + '…' + account[-4:] if account and len(account) > 8 else account
 
 
 def rail_of(event):
@@ -304,13 +327,16 @@ class Connect:
         elif rail == 'flutterwave':
             if headers.get('authorization', '') != 'Bearer ' + cfg['flutterwave'].get('secret_key', '\0'):
                 return 401, dict(status='error', message='Invalid authorization key', data=None)
+        elif rail in ('sepa', 'mbway'):
+            if headers.get('authorization', '') != 'Bearer ' + cfg[rail].get('secret_key', '\0'):
+                return 401, dict(error='unauthorized', message='Invalid API key')
         elif rail == 'stripe':
             if headers.get('authorization', '') != 'Bearer ' + cfg['stripe'].get('secret_key', '\0'):
                 return 401, dict(error=dict(type='invalid_request_error', message='Invalid API Key provided.'))
             body = dict(body, _idem=headers.get('idempotency-key', ''))
         else:
             nib = cfg['nibss']
-            if route in ('/nameenquiry', '/virtualaccounts'):
+            if route in ('/nameenquiry', '/virtualaccounts', '/fundstransfer', '/tsq'):
                 expected = hmac.new(nib.get('secret_key', '').encode(), raw, hashlib.sha256).hexdigest()
                 if not nib.get('secret_key') or not hmac.compare_digest(headers.get('x-nip-signature', ''), expected) \
                         or headers.get('institution_code', '') != nib.get('institution_code', ''):
@@ -318,6 +344,8 @@ class Connect:
             elif not (nib.get('nip_api_key') and hmac.compare_digest(headers.get('x-nip-key', ''), nib['nip_api_key'])):
                 return 401, dict(error='Invalid NIP key')
         if mode == 'unavailable':
+            if rail in ('sepa', 'mbway'):
+                return 503, dict(error='service_unavailable', message='Provider unavailable (simulated outage)')
             if rail == 'stripe':
                 return 503, dict(error=dict(type='api_error', message='Provider unavailable (simulated outage)'))
             return 503, dict(status='error' if rail == 'flutterwave' else False, message='Provider unavailable (simulated outage)')
@@ -426,6 +454,46 @@ class Connect:
             if route == '/virtualaccounts':
                 return 200, dict(responseCode='00', accountNumber=account, reference=ref)
             return 200, dict(accountNumber=account, bankCode=SIM_BANK[0], bankName=SIM_BANK[1], sessionId=session, expiresAt=iso(expires))
+        if method == 'POST' and route == '/fundstransfer':
+            ref = str(body.get('paymentReference') or '')
+            acct, bank = str(body.get('destinationAccountNum', '')), str(body.get('destinationBankCode', ''))
+            try:
+                amount = int(body.get('amountKobo'))
+            except (TypeError, ValueError):
+                return 200, dict(responseCode='13', message='Invalid amount')
+            if not ref or amount <= 0:
+                return 200, dict(responseCode='12', message='Invalid transaction: paymentReference and amountKobo are required')
+            old = self.db.execute("SELECT * FROM payments WHERE ref=? AND app=?", (ref, app)).fetchone()
+            if old:  # NIP payment references are unique; a repeat returns the first outcome
+                d = json.loads(old['data'])
+                return 200, dict(responseCode={'success': '00', 'processing': '09'}.get(old['status'], d.get('code', '96')), sessionID=d['sessionID'],
+                                 paymentReference=ref, duplicate=True)
+            session = '999058' + time.strftime('%y%m%d%H%M%S') + str(secrets.randbelow(10 ** 12)).zfill(12)
+            if not (acct.isdigit() and len(acct) == 10) or acct.startswith('000'):
+                code, status = '07', 'failed'
+            elif mode == 'decline':
+                code, status = '51', 'failed'
+            elif mode == 'pending':
+                code, status = '09', 'processing'
+            else:
+                code, status = '00', 'success'
+            self._new_payment(app, 'nibss', 'nip-transfer', ref, amount, None, status,
+                              dict(sessionID=session, account_number=acct, bank_code=bank, code=code, settle_at=now() + TRANSFER_SECONDS,
+                                   full_name=body.get('beneficiaryAccountName'), narration=body.get('narration', ''),
+                                   reason={'07': 'Invalid account', '51': 'Insufficient funds (simulated)'}.get(code)))
+            if status == 'success':
+                self.db.execute('UPDATE payments SET paid=? WHERE ref=?', (now(), ref))
+            return 200, dict(responseCode=code, sessionID=session, paymentReference=ref,
+                             message={'00': 'Approved or completed successfully', '09': 'Request processing in progress',
+                                      '07': 'Invalid account', '51': 'Insufficient funds'}[code])
+        if method == 'POST' and route == '/tsq':
+            sid = str(body.get('sessionID', ''))
+            for p in self.db.execute("SELECT * FROM payments WHERE app=? AND kind='nip-transfer'", (app,)):
+                d = json.loads(p['data'])
+                if d.get('sessionID') == sid:
+                    return 200, dict(responseCode={'success': '00', 'processing': '09'}.get(p['status'], d.get('code', '96')), sessionID=sid,
+                                     paymentReference=p['ref'])
+            return 200, dict(responseCode='25', message='Unable to locate record')
         if method == 'GET' and route.startswith('/nip/session-status/'):
             sid = route.rsplit('/', 1)[1]
             for p in self.db.execute("SELECT * FROM payments WHERE app=? AND kind='virtual-account'", (app,)):
@@ -468,10 +536,14 @@ class Connect:
 
     def settle_due_transfers(self):
         with self.lock, self.db:
-            for p in self.db.execute("SELECT * FROM payments WHERE kind='transfer' AND status='processing'").fetchall():
+            for p in self.db.execute("SELECT * FROM payments WHERE kind IN ('transfer','sct-inst','nip-transfer') AND status='processing'").fetchall():
                 d = json.loads(p['data'] or '{}')
-                if d.get('settle_at', 0) <= now():
+                if d.get('settle_at', 0) > now():
+                    continue
+                if p['kind'] == 'transfer':
                     self._finish_transfer(p, d.get('outcome') != 'fail')
+                else:  # SEPA Instant and NIP are final within seconds: the in-process one completes
+                    self.db.execute("UPDATE payments SET status='success', paid=? WHERE ref=?", (now(), p['ref']))
 
     def finish_transfer(self, ref, ok):
         """Console action: settle a payout that the provider left pending."""
@@ -598,6 +670,114 @@ class Connect:
             return err(400, 'Stripe Tax is not simulated by the NewWave Integration Hub.')
         return err(404, 'Unrecognized request URL. This endpoint is not available in the simulation.')
 
+    def _sct(self, p):
+        d = json.loads(p['data'] or '{}')
+        status = {'success': 'ACSC', 'processing': 'ACSP', 'failed': 'RJCT'}.get(p['status'], 'ACSP')
+        return dict(end_to_end_id=p['ref'], transaction_id=d.get('tx_id'), scheme='SCT_INST', status=status,
+                    reason_code=d.get('reason_code') if status == 'RJCT' else None, reason=d.get('reason') if status == 'RJCT' else None,
+                    amount=p['amount'], currency=p['currency'], creditor=dict(name=d.get('full_name'), iban=d.get('iban')),
+                    remittance_information=d.get('narration'), accepted_at=iso(p['created']),
+                    settled_at=iso(p['paid']) if p['paid'] else None, simulation=True)
+
+    def _sepa(self, app, cfg, mode, method, route, query, body):
+        err = lambda code, kind, message: (code, dict(error=kind, message=message))
+        if method == 'POST' and route == '/verification-of-payee':
+            iban, name = iban_ok(body.get('iban')), ' '.join(str(body.get('name', '')).split())
+            if not iban:
+                return err(400, 'invalid_iban', 'IBAN failed the ISO 13616 check')
+            if not name:
+                return err(400, 'invalid_request', 'name is required')
+            if iban.endswith('0000'):
+                return 200, dict(result='NMTC', message='The name does not match the account holder.', simulation=True)
+            if iban.endswith('1111'):
+                parts = name.split()
+                close = (parts[0][0] + '. ' + ' '.join(parts[1:])) if len(parts) > 1 else name.upper()
+                return 200, dict(result='CMTC', matched_name=close, message=f'Close match: the account holder is {close}.', simulation=True)
+            return 200, dict(result='MTCH', message='The name matches the account holder.', simulation=True)
+        if method == 'POST' and route == '/instant-credit-transfers':
+            e2e = str(body.get('end_to_end_id') or '')
+            creditor = body.get('creditor') if isinstance(body.get('creditor'), dict) else {}
+            iban = iban_ok(creditor.get('iban'))
+            try:
+                amount = int(body.get('amount'))
+            except (TypeError, ValueError):
+                return err(400, 'invalid_request', 'amount must be an integer number of cents')
+            if not e2e or len(e2e) > 35:
+                return err(400, 'invalid_request', 'end_to_end_id is required (max 35 characters)')
+            if str(body.get('currency', 'EUR')).upper() != 'EUR':
+                return err(422, 'invalid_currency', 'SEPA Instant settles in euro only')
+            if not iban:
+                return err(400, 'invalid_iban', 'creditor.iban failed the ISO 13616 check')
+            if amount <= 0:
+                return err(400, 'invalid_request', 'amount must be positive')
+            old = self.db.execute("SELECT * FROM payments WHERE ref=? AND app=?", (e2e, app)).fetchone()
+            if old:
+                d = json.loads(old['data'])
+                if d.get('iban') != iban or old['amount'] != amount:
+                    return err(409, 'duplicate_end_to_end_id', 'end_to_end_id already used for a different transfer')
+                return 200, self._sct(old)  # repeat: same answer, no second transfer
+            status, code, reason = 'success', None, None
+            if iban.endswith('0000'):
+                status, code, reason = 'failed', 'AC04', 'Closed account number'
+            elif mode == 'decline':
+                status, code, reason = 'failed', 'AM04', 'Insufficient funds'
+            elif mode == 'pending':
+                status = 'processing'
+            self._new_payment(app, 'sepa', 'sct-inst', e2e, amount, None, status,
+                              dict(iban=iban, full_name=creditor.get('name'), narration=body.get('remittance_information', ''),
+                                   tx_id='SIM' + secrets.token_hex(8).upper(), reason_code=code, reason=reason,
+                                   settle_at=now() + TRANSFER_SECONDS, account_number=mask(iban)), currency='EUR')
+            if status == 'success':
+                self.db.execute('UPDATE payments SET paid=? WHERE ref=?', (now(), e2e))
+            self.wake.set()
+            return 201, self._sct(self.db.execute('SELECT * FROM payments WHERE ref=?', (e2e,)).fetchone())
+        if method == 'GET' and route.startswith('/instant-credit-transfers/'):
+            p = self.db.execute("SELECT * FROM payments WHERE ref=? AND app=? AND kind='sct-inst'", (route.rsplit('/', 1)[1], app)).fetchone()
+            return (200, self._sct(p)) if p else err(404, 'not_found', 'No such transfer')
+        return err(404, 'not_found', 'Endpoint not available in the simulation')
+
+    def _mbway_out(self, p):
+        d = json.loads(p['data'] or '{}')
+        return dict(reference=p['ref'], transaction_id=d.get('tx_id'), status={'success': 'SUCCESS', 'failed': 'REJECTED'}.get(p['status'], 'PENDING'),
+                    reason=d.get('reason') if p['status'] == 'failed' else None, phone=d.get('phone'), amount=p['amount'], currency='EUR',
+                    created_at=iso(p['created']), completed_at=iso(p['paid']) if p['paid'] else None, simulation=True)
+
+    def _mbway(self, app, cfg, mode, method, route, query, body):
+        err = lambda code, kind, message: (code, dict(error=kind, message=message))
+        if method == 'POST' and route == '/transfers':
+            ref = str(body.get('reference') or '')
+            phone = ''.join(ch for ch in str(body.get('phone', '')) if ch.isdigit() or ch == '+')
+            if phone.startswith('00351'):
+                phone = '+' + phone[2:]
+            if not phone.startswith('+'):
+                phone = '+351' + phone
+            try:
+                amount = int(body.get('amount'))
+            except (TypeError, ValueError):
+                return err(400, 'invalid_request', 'amount must be an integer number of cents')
+            if not ref or amount <= 0:
+                return err(400, 'invalid_request', 'reference and a positive amount are required')
+            if not (phone.startswith('+3519') and len(phone) == 13 and phone[5] in '1236'):
+                return err(400, 'invalid_phone', 'MB WAY needs a Portuguese mobile number (+351 9x xxx xxxx)')
+            old = self.db.execute("SELECT * FROM payments WHERE ref=? AND app=?", (ref, app)).fetchone()
+            if old:
+                return 200, self._mbway_out(old)
+            status, reason = 'success', None
+            if phone.endswith('0000'):
+                status, reason = 'failed', 'This phone number is not registered with MB WAY'
+            elif mode == 'decline':
+                status, reason = 'failed', "Refused by the payer's bank (simulated)"
+            self._new_payment(app, 'mbway', 'mbway-transfer', ref, amount, None, status,
+                              dict(phone=phone[:7] + '…' + phone[-3:], tx_id='MBW' + secrets.token_hex(6).upper(), reason=reason,
+                                   full_name=body.get('name'), account_number=phone[:7] + '…' + phone[-3:]), currency='EUR')
+            if status == 'success':
+                self.db.execute('UPDATE payments SET paid=? WHERE ref=?', (now(), ref))
+            return 201, self._mbway_out(self.db.execute('SELECT * FROM payments WHERE ref=?', (ref,)).fetchone())
+        if method == 'GET' and route.startswith('/transfers/'):
+            p = self.db.execute("SELECT * FROM payments WHERE ref=? AND app=? AND kind='mbway-transfer'", (route.rsplit('/', 1)[1], app)).fetchone()
+            return (200, self._mbway_out(p)) if p else err(404, 'not_found', 'No such transfer')
+        return err(404, 'not_found', 'Endpoint not available in the simulation')
+
     # ── console ──────────────────────────────────────────────────────────────
     def state(self):
         with self.lock:
@@ -606,7 +786,7 @@ class Connect:
             for name, cfg in self.apps.items():
                 mode, hold = self.setting(name)
                 apps.append(dict(id=name, label=cfg.get('label', name), market=cfg.get('market', 'NG'),
-                                 rails=[r for r in ('paystack', 'nibss', 'flutterwave', 'stripe') if r in cfg], mode=mode, hold=hold,
+                                 rails=[r for r in ('paystack', 'nibss', 'flutterwave', 'stripe', 'sepa', 'mbway') if r in cfg], mode=mode, hold=hold,
                                  webhook=any((cfg.get(r) or {}).get('webhook_url') for r in ('paystack', 'nibss', 'flutterwave', 'stripe'))))
             payments = rows('SELECT ref, app, rail, kind, amount, currency, status, created, paid, data FROM payments ORDER BY created DESC LIMIT 100')
             for p in payments:
@@ -749,8 +929,11 @@ class ConnectHandler(BaseHTTPRequestHandler):
                 call = self.command + ' ' + ('/transaction/verify/…' if route.startswith('/transaction/verify/') else
                                              '/transactions/…/verify' if route.startswith('/transactions/') and route.endswith('/verify') else
                                              '/v1/checkout/sessions/…' if route.startswith('/v1/checkout/sessions/') else
+                                             '/instant-credit-transfers/…' if route.startswith('/instant-credit-transfers/') else
+                                             '/transfers/…' if route.startswith('/transfers/') and rail == 'mbway' else
                                              '/nip/session-status/…' if route.startswith('/nip/session-status/') else route)
-                ok = 200 <= status < 300 and data.get('status') not in (False, 'error') and data.get('responseCode', '00') == '00' and 'error' not in data
+                ok = 200 <= status < 300 and data.get('status') not in (False, 'error', 'RJCT', 'REJECTED') and data.get('responseCode', '00') == '00' \
+                    and 'error' not in data and data.get('result', 'MTCH') == 'MTCH'
                 connect.log(app, rail, call, status, started, 'ok' if ok else 'refused')
                 return self.send(status, data)
             return self.send(404, dict(status=False, message='Unknown route'))

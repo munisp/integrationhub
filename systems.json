@@ -1,0 +1,329 @@
+{
+  "_note": "Public scheme facts only. Anything not listed under 'facts' is simulation behaviour, not a claim about the real system. Test patterns apply to the Hub only.",
+  "global": [
+    {
+      "id": "stripe",
+      "name": "Stripe",
+      "kind": "Card and wallet payments (hosted checkout)",
+      "facts": [
+        "Checkout Sessions API, form-encoded requests, Bearer secret key",
+        "Webhooks signed in the Stripe-Signature header: t=timestamp,v1=HMAC-SHA256 of \"timestamp.body\"",
+        "Idempotency-Key header replays the first answer"
+      ],
+      "hub": "Connected-apps rail 'stripe': checkout sessions, session lookup, refunds, signed checkout.session.completed. Tax calculation is refused on purpose (apps use their own VAT).",
+      "markets": [
+        "PT"
+      ]
+    },
+    {
+      "id": "paystack",
+      "name": "Paystack",
+      "kind": "Card, bank and USSD payments",
+      "facts": [
+        "Amounts in the smallest currency unit (kobo)",
+        "Webhooks signed in x-paystack-signature: HMAC-SHA512 of the raw body with the secret key",
+        "Reusable card authorizations can be charged again (charge_authorization)"
+      ],
+      "hub": "Connected-apps rail 'paystack': initialize, verify, charge_authorization, refunds, bank list, account resolve, signed charge.success.",
+      "markets": [
+        "NG"
+      ]
+    },
+    {
+      "id": "flutterwave",
+      "name": "Flutterwave (v3)",
+      "kind": "Card payments, bank lookups and payouts",
+      "facts": [
+        "Amounts in major units (naira)",
+        "Webhooks carry the dashboard secret hash in the verif-hash header",
+        "Transfers are queued, then finish with a transfer.completed event"
+      ],
+      "hub": "Connected-apps rail 'flutterwave': hosted payments, verify by id or reference, banks, account resolve, transfers, signed charge.completed / transfer.completed.",
+      "markets": [
+        "NG"
+      ]
+    }
+  ],
+  "markets": {
+    "ST": {
+      "systems": [
+        {
+          "id": "bistp",
+          "name": "BISTP and the domestic banks",
+          "kind": "Bank transfers",
+          "facts": [
+            "Currency is the new dobra (STN), introduced in 2018",
+            "Banks are licensed by the Banco Central de São Tomé e Príncipe"
+          ],
+          "hub": "Console scenarios only (synthetic NewWave request profiles in the provider console); no connected app uses this market yet.",
+          "operator": "Banco Internacional de São Tomé e Príncipe and other licensed banks"
+        },
+        {
+          "id": "spaut",
+          "name": "SPAUT",
+          "kind": "Named in the São Tomé country pack",
+          "facts": [
+            "The name comes from the Hub's São Tomé country pack; the Hub does not describe what the real service does"
+          ],
+          "hub": "Console scenarios only (synthetic NewWave request profiles in the provider console); no connected app uses this market yet."
+        }
+      ]
+    },
+    "AO": {
+      "systems": [
+        {
+          "id": "multicaixa",
+          "name": "Multicaixa",
+          "kind": "Card, ATM and payment network",
+          "facts": [
+            "Run by EMIS (Empresa Interbancária de Serviços)",
+            "Multicaixa Express is the mobile app on the same network",
+            "Currency is the kwanza (AOA)"
+          ],
+          "hub": "Console scenarios only (synthetic NewWave request profiles in the provider console); no connected app uses this market yet.",
+          "operator": "EMIS"
+        }
+      ]
+    },
+    "TZ": {
+      "systems": [
+        {
+          "id": "mpesa-tz",
+          "name": "M-Pesa · Lipa Kwa Simu",
+          "kind": "Mobile money and merchant payments",
+          "facts": [
+            "Vodacom's mobile money service; Lipa Kwa Simu is its merchant payment",
+            "Currency is the Tanzanian shilling (TZS); Zanzibar uses the same"
+          ],
+          "hub": "Console scenarios only (synthetic NewWave request profiles in the provider console); no connected app uses this market yet.",
+          "operator": "Vodacom Tanzania"
+        },
+        {
+          "id": "tips",
+          "name": "TIPS",
+          "kind": "Instant payment switch",
+          "facts": [
+            "The Tanzania Instant Payment System is run by the Bank of Tanzania and links banks and mobile money"
+          ],
+          "hub": "Console scenarios only (synthetic NewWave request profiles in the provider console); no connected app uses this market yet.",
+          "operator": "Bank of Tanzania"
+        }
+      ]
+    },
+    "NG": {
+      "systems": [
+        {
+          "id": "nip",
+          "name": "NIBSS Instant Payment (NIP)",
+          "operator": "Nigeria Inter-Bank Settlement System (NIBSS)",
+          "kind": "Real-time interbank transfer",
+          "facts": [
+            "Runs every day, around the clock",
+            "Accounts are 10-digit NUBAN numbers plus a bank code",
+            "A name enquiry comes before the transfer; a transaction status query (TSQ) confirms an unclear result",
+            "Response code 00 means approved"
+          ],
+          "hub": "Connected-apps rail 'nibss': name enquiry, funds transfer, TSQ, virtual accounts and their 'transfer received' webhook. Console scenario NIBSS · NIP.",
+          "test_patterns": [
+            "Account numbers starting 000 do not exist (code 07)",
+            "Provider set to Decline: code 51 (insufficient funds)",
+            "Provider set to Leave pending: code 09, completes a few seconds later"
+          ]
+        },
+        {
+          "id": "bvn-nin",
+          "name": "BVN and NIN",
+          "operator": "NIBSS (BVN) and NIMC (NIN)",
+          "kind": "Identity",
+          "facts": [
+            "Both are 11-digit numbers"
+          ],
+          "hub": "Not simulated here: the separate nibss-simulator and nimc-simulator services (namespace simulators) answer identity checks."
+        }
+      ]
+    },
+    "KE": {
+      "systems": [
+        {
+          "id": "mpesa-ke",
+          "name": "M-PESA · Lipa na M-PESA",
+          "kind": "Mobile money and merchant payments",
+          "facts": [
+            "Safaricom's mobile money service; merchants take payments through a Till (Buy Goods) or Paybill number",
+            "Daraja is Safaricom's developer API (for example STK Push to prompt the customer's phone)",
+            "Phone numbers are written 2547XXXXXXXX"
+          ],
+          "hub": "Console scenarios only (synthetic NewWave request profiles in the provider console); no connected app uses this market yet.",
+          "operator": "Safaricom"
+        },
+        {
+          "id": "pesalink",
+          "name": "PesaLink",
+          "kind": "Instant interbank transfer",
+          "facts": [
+            "Real-time transfers between bank accounts, run by Integrated Payment Services Limited (owned by the Kenya Bankers Association)"
+          ],
+          "hub": "Console scenarios only (synthetic NewWave request profiles in the provider console); no connected app uses this market yet.",
+          "operator": "Integrated Payment Services Limited"
+        }
+      ]
+    },
+    "MZ": {
+      "systems": [
+        {
+          "id": "mpesa-mz",
+          "name": "M-Pesa · Paga Fácil",
+          "kind": "Mobile money and merchant payments",
+          "facts": [
+            "Vodacom Mozambique's mobile money service; Paga Fácil is its merchant payment",
+            "Currency is the metical (MZN)"
+          ],
+          "hub": "Console scenarios only (synthetic NewWave request profiles in the provider console); no connected app uses this market yet.",
+          "operator": "Vodacom Moçambique"
+        },
+        {
+          "id": "simo",
+          "name": "SIMO",
+          "kind": "National payment switch",
+          "facts": [
+            "SIMO (Sociedade Interbancária de Moçambique) runs the shared interbank network"
+          ],
+          "hub": "Console scenarios only (synthetic NewWave request profiles in the provider console); no connected app uses this market yet.",
+          "operator": "SIMO"
+        }
+      ]
+    },
+    "GH": {
+      "systems": [
+        {
+          "id": "ghipss",
+          "name": "GhIPSS · Mobile Money Interoperability",
+          "kind": "Interoperable mobile money and instant bank transfer",
+          "facts": [
+            "GhIPSS (Ghana Interbank Payment and Settlement Systems) links mobile money wallets with each other and with bank accounts",
+            "GhIPSS Instant Pay (GIP) moves money between banks in real time",
+            "Currency is the cedi (GHS)"
+          ],
+          "hub": "Console scenarios only (synthetic NewWave request profiles in the provider console); no connected app uses this market yet.",
+          "operator": "GhIPSS, a subsidiary of the Bank of Ghana"
+        }
+      ]
+    },
+    "CV": {
+      "systems": [
+        {
+          "id": "vinti4",
+          "name": "SISP · vinti4",
+          "kind": "Card and ATM network",
+          "facts": [
+            "vinti4 is the national card network run by SISP (Sociedade Interbancária e Sistemas de Pagamentos)",
+            "Currency is the Cape Verdean escudo (CVE)"
+          ],
+          "hub": "Console scenarios only (synthetic NewWave request profiles in the provider console); no connected app uses this market yet.",
+          "operator": "SISP"
+        }
+      ]
+    },
+    "SL": {
+      "systems": [
+        {
+          "id": "orange-sl",
+          "name": "Orange Money Sierra Leone",
+          "kind": "Mobile money",
+          "facts": [
+            "Currency is the new leone (SLE), which replaced the SLL in 2022 at 1 SLE = 1,000 SLL; the Hub rejects SLL"
+          ],
+          "hub": "Console scenarios only (synthetic NewWave request profiles in the provider console); no connected app uses this market yet.",
+          "operator": "Orange Sierra Leone"
+        }
+      ]
+    },
+    "LR": {
+      "systems": [
+        {
+          "id": "momo-lr",
+          "name": "MTN MoMo Pay",
+          "kind": "Mobile money and merchant payments",
+          "facts": [
+            "Mobile money from Lonestar Cell MTN",
+            "The Hub models amounts in Liberian dollars (LRD) only; US dollars are also widely used in Liberia"
+          ],
+          "hub": "Console scenarios only (synthetic NewWave request profiles in the provider console); no connected app uses this market yet.",
+          "operator": "Lonestar Cell MTN"
+        }
+      ]
+    },
+    "SN": {
+      "systems": [
+        {
+          "id": "orange-sn",
+          "name": "Orange Money Sénégal",
+          "kind": "Mobile money",
+          "facts": [
+            "Currency is the West African CFA franc (XOF), used without a decimal subunit; the Hub sends whole amounts (amount_units)"
+          ],
+          "hub": "Console scenarios only (synthetic NewWave request profiles in the provider console); no connected app uses this market yet.",
+          "operator": "Orange (Sonatel)"
+        }
+      ]
+    },
+    "PT": {
+      "systems": [
+        {
+          "id": "sct-inst",
+          "name": "SEPA Instant Credit Transfer (SCT Inst)",
+          "operator": "European Payments Council scheme; SIBS runs the Portuguese clearing",
+          "kind": "Instant euro transfer",
+          "facts": [
+            "Available every day, around the clock",
+            "The payee is credited within seconds; each transfer ends accepted (ACSC) or rejected (RJCT) with an ISO 20022 reason code",
+            "Accounts are IBANs; a Portuguese IBAN has 25 characters and starts PT50",
+            "Verification of Payee (name check against the IBAN) is required before euro credit transfers under Regulation (EU) 2024/886, from 9 October 2025"
+          ],
+          "hub": "Connected-apps rail 'sepa': Verification of Payee (MTCH / CMTC / NMTC), instant credit transfers with ISO 20022 statuses, IBAN checksum. Console scenario SIBS · SEPA Instant.",
+          "test_patterns": [
+            "IBAN ending 0000: no match in Verification of Payee; a transfer is rejected AC04 (closed account)",
+            "IBAN ending 1111: close match, the bank's version of the name is returned",
+            "Provider set to Decline: rejected AM04 (insufficient funds)",
+            "Provider set to Leave pending: ACSP, then ACSC a few seconds later"
+          ]
+        },
+        {
+          "id": "sct",
+          "name": "SEPA Credit Transfer (SCT)",
+          "operator": "European Payments Council scheme",
+          "kind": "Standard euro transfer",
+          "facts": [
+            "Executed by the next business day at the latest",
+            "Accounts are IBANs"
+          ],
+          "hub": "Console scenario only (no connected app uses it yet)."
+        },
+        {
+          "id": "mbway",
+          "name": "MB WAY",
+          "operator": "SIBS",
+          "kind": "Mobile payments and transfers",
+          "facts": [
+            "Money is sent to a Portuguese mobile number registered with MB WAY"
+          ],
+          "hub": "Connected-apps rail 'mbway': transfers to a +351 9x mobile number. Console scenario MB WAY.",
+          "test_patterns": [
+            "A phone number ending 0000 is not registered with MB WAY",
+            "Provider set to Decline: refused by the payer's bank"
+          ]
+        },
+        {
+          "id": "multibanco",
+          "name": "Multibanco",
+          "operator": "SIBS",
+          "kind": "ATM and home-banking network; payment references",
+          "facts": [
+            "A payment reference is an entity number, a reference number and an amount, paid at an ATM or in home banking"
+          ],
+          "hub": "Console scenario only (no connected app uses Multibanco references yet)."
+        }
+      ]
+    }
+  }
+}

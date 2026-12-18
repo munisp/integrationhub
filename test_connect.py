@@ -40,6 +40,12 @@ class Receiver(BaseHTTPRequestHandler):
         self.send_response(200 if ok else 401); self.send_header('Content-Length', '2'); self.end_headers(); self.wfile.write(b'{}')
 
 
+def pt_iban(bban):
+    """Valid Portuguese IBAN for a 21-digit BBAN (check digits by ISO 13616)."""
+    n = int(''.join(str(int(c, 36)) for c in bban + 'PT00'))
+    return f'PT{98 - n % 97:02d}{bban}'
+
+
 class ConnectTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -51,6 +57,8 @@ class ConnectTest(unittest.TestCase):
             oak=dict(label='OAK', flutterwave=dict(secret_key=FW_KEY, webhook_url=rx + '/api/webhooks/flutterwave', webhook_hash=FW_HASH)),
             concierge=dict(label='Concierge', stripe=dict(secret_key=ST_KEY, webhook_secret=ST_WHSEC, webhook_url=rx + '/v1/payments/stripe/webhook'),
                            paystack=dict(secret_key=PS_KEY + '-ce', webhook_url=rx + '/webhooks/paystack-ce')),
+            livery=dict(label='LiveryOS', sepa=dict(secret_key='sepa-key'), mbway=dict(secret_key='mbway-key'),
+                        nibss=dict(secret_key='lv-nip', institution_code='999058', nip_api_key='lv-api')),
             kf=dict(label='KampusForce', flutterwave=dict(secret_key=FW_KEY + '-kf')),
             paygate=dict(label='Paygate', nibss=dict(secret_key=NIP_SECRET, institution_code=INST, nip_api_key=NIP_KEY,
                                                     webhook_url=rx + '/api/trpc/hostedCheckout.nipWebhook', webhook_secret=NIP_WEBHOOK))))
@@ -258,6 +266,53 @@ class ConnectTest(unittest.TestCase):
         s, j = self.call('POST', '/apps/concierge/paystack/refund', dict(transaction='CE-1'), h)
         self.assertEqual((s, j['data']['status'], j['data']['amount']), (200, 'processed', 500000))
         self.assertEqual(self.call('POST', '/apps/concierge/paystack/refund', dict(transaction='CE-1'), h)[0], 400)
+
+
+    def sepa(self, method, path, body=None):
+        return self.call(method, '/apps/livery/sepa' + path, body, {'Authorization': 'Bearer sepa-key'})
+
+    def test_verification_of_payee_and_sepa_instant(self):
+        good, closed, close = pt_iban('000201231234567890154'[:17] + '2345'), pt_iban('00020123123456789' + '0000'), pt_iban('00020123123456789' + '1111')
+        self.assertEqual(self.sepa('POST', '/verification-of-payee', dict(iban=good, name='João Ferreira'))[1]['result'], 'MTCH')
+        self.assertEqual(self.sepa('POST', '/verification-of-payee', dict(iban=closed, name='João Ferreira'))[1]['result'], 'NMTC')
+        j = self.sepa('POST', '/verification-of-payee', dict(iban=close, name='João Ferreira'))[1]
+        self.assertEqual((j['result'], j['matched_name']), ('CMTC', 'J. Ferreira'))
+        self.assertEqual(self.sepa('POST', '/verification-of-payee', dict(iban=good[:-1] + '9', name='x'))[0], 400)  # bad checksum
+        t = dict(end_to_end_id='LV-PAYOUT-1', amount=4550, currency='EUR', creditor=dict(name='João Ferreira', iban=good), remittance_information='Driver pay')
+        s, j = self.sepa('POST', '/instant-credit-transfers', t)
+        self.assertEqual((s, j['status'], j['amount']), (201, 'ACSC', 4550)); self.assertTrue(j['settled_at'])
+        s, j2 = self.sepa('POST', '/instant-credit-transfers', t)
+        self.assertEqual((j2['status'], j2['transaction_id']), ('ACSC', j['transaction_id']))  # repeat: same transfer
+        self.assertEqual(self.sepa('POST', '/instant-credit-transfers', dict(t, amount=1))[0], 409)
+        s, j = self.sepa('POST', '/instant-credit-transfers', dict(t, end_to_end_id='LV-PAYOUT-2', creditor=dict(name='X', iban=closed)))
+        self.assertEqual((j['status'], j['reason_code']), ('RJCT', 'AC04'))
+        self.c.action(dict(action='mode', app='livery', mode='pending'))
+        s, j = self.sepa('POST', '/instant-credit-transfers', dict(t, end_to_end_id='LV-PAYOUT-3'))
+        self.assertEqual(j['status'], 'ACSP')
+        self.assertTrue(self.wait_for(lambda: self.sepa('GET', '/instant-credit-transfers/LV-PAYOUT-3')[1]['status'] == 'ACSC'))
+        self.c.action(dict(action='mode', app='livery', mode='decline'))
+        self.assertEqual(self.sepa('POST', '/instant-credit-transfers', dict(t, end_to_end_id='LV-PAYOUT-4'))[1]['reason_code'], 'AM04')
+        self.c.action(dict(action='mode', app='livery', mode='success'))
+        self.assertEqual(self.sepa('POST', '/instant-credit-transfers', dict(t, end_to_end_id='LV-5', currency='USD'))[0], 422)
+
+    def test_mbway_transfer(self):
+        h = {'Authorization': 'Bearer mbway-key'}
+        s, j = self.call('POST', '/apps/livery/mbway/transfers', dict(reference='MB-1', phone='+351 912 400 101', amount=2000), h)
+        self.assertEqual((s, j['status']), (201, 'SUCCESS'))
+        self.assertEqual(self.call('POST', '/apps/livery/mbway/transfers', dict(reference='MB-2', phone='+351 912 400 000', amount=1), h)[1]['status'], 'REJECTED')
+        self.assertEqual(self.call('POST', '/apps/livery/mbway/transfers', dict(reference='MB-3', phone='+44 7700 900123', amount=1), h)[0], 400)
+        self.assertEqual(self.call('GET', '/apps/livery/mbway/transfers/MB-1', None, h)[1]['status'], 'SUCCESS')
+
+    def test_nip_funds_transfer_and_tsq(self):
+        def nip(path, body):
+            raw = json.dumps(body).encode()
+            return self.call('POST', '/apps/livery/nibss' + path, raw=raw, headers={'X-NIP-SIGNATURE': hmac.new(b'lv-nip', raw, hashlib.sha256).hexdigest(), 'INSTITUTION_CODE': '999058'})
+        s, j = nip('/fundstransfer', dict(paymentReference='LV-NG-1', destinationBankCode='058', destinationAccountNum='0123456789', amountKobo=3150000, beneficiaryAccountName='TUNDE BAKARE'))
+        self.assertEqual(j['responseCode'], '00')
+        self.assertEqual(nip('/tsq', dict(sessionID=j['sessionID']))[1]['responseCode'], '00')
+        self.assertEqual(nip('/fundstransfer', dict(paymentReference='LV-NG-1', destinationBankCode='058', destinationAccountNum='0123456789', amountKobo=3150000))[1]['duplicate'], True)
+        self.assertEqual(nip('/fundstransfer', dict(paymentReference='LV-NG-2', destinationBankCode='058', destinationAccountNum='0001234567', amountKobo=1))[1]['responseCode'], '07')
+        self.assertEqual(self.call('POST', '/apps/livery/nibss/fundstransfer', dict(paymentReference='x'), {'X-NIP-SIGNATURE': 'bad', 'INSTITUTION_CODE': '999058'})[0], 401)
 
 
 if __name__ == '__main__':
