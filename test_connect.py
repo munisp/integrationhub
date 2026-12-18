@@ -173,6 +173,8 @@ class ConnectTest(unittest.TestCase):
         self.assertEqual((j['data']['status'], j['data']['amount'], j['data']['tx_ref']), ('successful', 2500.5, 'INV-1'))
         s, j2 = self.fw('GET', f"/transactions/{j['data']['id']}/verify")
         self.assertEqual(j2['data']['tx_ref'], 'INV-1')
+        s, j3 = self.fw('GET', f"/v3/transactions/{j['data']['id']}/verify")  # version in the path (VolumeOS)
+        self.assertEqual(j3['data']['tx_ref'], 'INV-1')
         self.assertTrue(self.wait_for(lambda: any(g[0] == '/api/webhooks/flutterwave' for g in Receiver.got)))
         path, ok, ev = [g for g in Receiver.got if g[0] == '/api/webhooks/flutterwave'][0]
         self.assertTrue(ok); self.assertEqual((ev['event'], ev['data']['status'], ev['data']['amount']), ('charge.completed', 'successful', 2500.5))

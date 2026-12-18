@@ -291,6 +291,8 @@ class Connect:
             return 429, dict(status=False, message='Too many requests (simulated)')
         if mode == 'slow':
             time.sleep(2.5)
+        if rail == 'flutterwave' and route.startswith('/v3/'):
+            route = route[3:]  # clients that put Flutterwave's version in the path, not the base URL
         with self.lock, self.db:
             return getattr(self, '_' + rail)(app, cfg, mode, method, route, query, body)
 
