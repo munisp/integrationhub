@@ -194,6 +194,9 @@ class ConnectTest(unittest.TestCase):
         self.assertEqual(j2['data']['tx_ref'], 'INV-1')
         s, j3 = self.fw('GET', f"/v3/transactions/{j['data']['id']}/verify")  # version in the path (VolumeOS)
         self.assertEqual(j3['data']['tx_ref'], 'INV-1')
+        s, rf = self.fw('POST', f"/transactions/{j['data']['id']}/refund", dict(amount='500.50'))
+        self.assertEqual((s, rf['status'], rf['data']['amount_refunded']), (200, 'success', 500.5))
+        self.assertEqual(self.fw('POST', f"/transactions/{j['data']['id']}/refund", {})[0], 400)  # once only
         self.assertTrue(self.wait_for(lambda: any(g[0] == '/api/webhooks/flutterwave' for g in Receiver.got)))
         path, ok, ev = [g for g in Receiver.got if g[0] == '/api/webhooks/flutterwave'][0]
         self.assertTrue(ok); self.assertEqual((ev['event'], ev['data']['status'], ev['data']['amount']), ('charge.completed', 'successful', 2500.5))

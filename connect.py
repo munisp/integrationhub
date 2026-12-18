@@ -587,6 +587,25 @@ class Connect:
             if not p:
                 return err(400, 'No transaction was found for this id')
             return 200, dict(status='success', message='Transaction fetched successfully', data=self._flw_tx(p))
+        if method == 'POST' and route.startswith('/transactions/') and route.endswith('/refund'):
+            tid = route.split('/')[2]
+            p = self.db.execute("SELECT * FROM payments WHERE id=? AND app=? AND rail='flutterwave' AND kind='checkout'",
+                                (int(tid) if tid.isdigit() else -1, app)).fetchone()
+            if not p:
+                return err(404, 'No transaction was found for this id')
+            if p['status'] != 'success':
+                return err(400, 'Transaction already refunded' if p['status'] == 'refunded' else 'Only a successful transaction can be refunded')
+            try:
+                amount = round(float(body['amount']) * 100) if body.get('amount') not in (None, '') else p['amount']
+            except (TypeError, ValueError):
+                return err(400, 'Invalid amount')
+            if not 0 < amount <= p['amount']:
+                return err(400, 'Refund amount cannot be more than the transaction amount')
+            self.db.execute("UPDATE payments SET status='refunded' WHERE ref=?", (p['ref'],))
+            return 200, dict(status='success', message='Transaction refund initiated',
+                             data=dict(id=p['id'] + 1, account_id=0, tx_id=p['id'], tx_ref=p['ref'], flw_ref='NWSIM-' + p['ref'][-12:], wallet_id=0,
+                                       amount_refunded=major(amount), status='completed', destination='payment_source',
+                                       meta=None, created_at=iso(now()), simulation=True))
         if method == 'GET' and route.startswith('/banks/'):
             return 200, dict(status='success', message='Banks fetched successfully',
                              data=[dict(id=i + 1, code=c, name=n) for i, (c, n) in enumerate(FLW_BANKS)])
