@@ -40,8 +40,10 @@ class Receiver(BaseHTTPRequestHandler):
         self.send_response(200 if ok else 401); self.send_header('Content-Length', '2'); self.end_headers(); self.wfile.write(b'{}')
 
 
-def pt_iban(bban):
-    """Valid Portuguese IBAN for a 21-digit BBAN (check digits by ISO 13616)."""
+def pt_iban(account, bank='0002', branch='0123'):
+    """Realistic Portuguese IBAN: NIB = bank + branch + 11-digit account + NIB check digits, so it starts PT50."""
+    base = bank + branch + account
+    bban = base + f'{98 - int(base) * 100 % 97:02d}'
     n = int(''.join(str(int(c, 36)) for c in bban + 'PT00'))
     return f'PT{98 - n % 97:02d}{bban}'
 
@@ -272,7 +274,8 @@ class ConnectTest(unittest.TestCase):
         return self.call(method, '/apps/livery/sepa' + path, body, {'Authorization': 'Bearer sepa-key'})
 
     def test_verification_of_payee_and_sepa_instant(self):
-        good, closed, close = pt_iban('000201231234567890154'[:17] + '2345'), pt_iban('00020123123456789' + '0000'), pt_iban('00020123123456789' + '1111')
+        good, closed, close = pt_iban('12345678923'), pt_iban('12345670000'), pt_iban('12345671111')
+        self.assertTrue(good.startswith('PT50') and len(good) == 25)
         self.assertEqual(self.sepa('POST', '/verification-of-payee', dict(iban=good, name='João Ferreira'))[1]['result'], 'MTCH')
         self.assertEqual(self.sepa('POST', '/verification-of-payee', dict(iban=closed, name='João Ferreira'))[1]['result'], 'NMTC')
         j = self.sepa('POST', '/verification-of-payee', dict(iban=close, name='João Ferreira'))[1]

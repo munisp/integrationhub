@@ -282,8 +282,8 @@
           ],
           "hub": "Connected-apps rail 'sepa': Verification of Payee (MTCH / CMTC / NMTC), instant credit transfers with ISO 20022 statuses, IBAN checksum. Console scenario SIBS · SEPA Instant.",
           "test_patterns": [
-            "IBAN ending 0000: no match in Verification of Payee; a transfer is rejected AC04 (closed account)",
-            "IBAN ending 1111: close match, the bank's version of the name is returned",
+            "Account number ending 0000 (in Portugal, the 11-digit account just before the two NIB check digits): no match in Verification of Payee; a transfer is rejected AC04 (closed account)",
+            "Account number ending 1111: close match; the bank's version of the name is returned",
             "Provider set to Decline: rejected AM04 (insufficient funds)",
             "Provider set to Leave pending: ACSP, then ACSC a few seconds later"
           ]

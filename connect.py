@@ -62,6 +62,12 @@ def iban_ok(iban):
     return s if int(digits) % 97 == 1 else None
 
 
+def test_tail(iban):
+    """Digits a Hub test pattern looks at: for Portugal the end of the 11-digit account number, just before the two
+    NIB check digits (real PT IBANs always start PT50, so their last two digits are never free); elsewhere the IBAN's end."""
+    return iban[-6:-2] if iban.startswith('PT') else iban[-4:]
+
+
 def mask(account):
     return account[:4] + '…' + account[-4:] if account and len(account) > 8 else account
 
@@ -687,9 +693,9 @@ class Connect:
                 return err(400, 'invalid_iban', 'IBAN failed the ISO 13616 check')
             if not name:
                 return err(400, 'invalid_request', 'name is required')
-            if iban.endswith('0000'):
+            if test_tail(iban) == '0000':
                 return 200, dict(result='NMTC', message='The name does not match the account holder.', simulation=True)
-            if iban.endswith('1111'):
+            if test_tail(iban) == '1111':
                 parts = name.split()
                 close = (parts[0][0] + '. ' + ' '.join(parts[1:])) if len(parts) > 1 else name.upper()
                 return 200, dict(result='CMTC', matched_name=close, message=f'Close match: the account holder is {close}.', simulation=True)
@@ -717,7 +723,7 @@ class Connect:
                     return err(409, 'duplicate_end_to_end_id', 'end_to_end_id already used for a different transfer')
                 return 200, self._sct(old)  # repeat: same answer, no second transfer
             status, code, reason = 'success', None, None
-            if iban.endswith('0000'):
+            if test_tail(iban) == '0000':
                 status, code, reason = 'failed', 'AC04', 'Closed account number'
             elif mode == 'decline':
                 status, code, reason = 'failed', 'AM04', 'Insufficient funds'
