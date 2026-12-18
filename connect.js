@@ -1,8 +1,9 @@
 'use strict';
 const $ = (id) => document.getElementById(id);
 const MODE_LABEL = {success: 'Approve', decline: 'Decline', pending: 'Leave pending', unavailable: 'Provider down (503)', 'rate-limit': 'Rate limited (429)', slow: 'Slow (2.5 s)'};
-const KIND_LABEL = {checkout: 'Card checkout', recurring: 'Recurring charge', 'virtual-account': 'Bank transfer account'};
-const EVENT_LABEL = {'charge.success': 'Payment succeeded', 'nip.paid': 'Transfer received', 'nip.expired': 'Account expired'};
+const KIND_LABEL = {checkout: 'Card checkout', recurring: 'Recurring charge', 'virtual-account': 'Bank transfer account', transfer: 'Payout to bank'};
+const EVENT_LABEL = {'charge.success': 'Payment succeeded', 'charge.completed': 'Payment succeeded', 'transfer.completed': 'Payout finished', 'nip.paid': 'Transfer received', 'nip.expired': 'Account expired'};
+const RAIL_LABEL = {paystack: 'Card payments (Paystack format)', nibss: 'Bank transfers (NIBSS NIP format)', flutterwave: 'Card payments and payouts (Flutterwave format)'};
 let state = null;
 const time = (t) => t ? new Date(t * 1000).toLocaleTimeString() : '';
 const money = (kobo, cur) => (cur === 'NGN' ? '₦' : '') + (Number(kobo || 0) / 100).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
@@ -31,7 +32,7 @@ function render() {
     const hold = el('input', {type: 'checkbox', id: 'hold-' + a.id, onchange: (e) => act({action: 'hold', app: a.id, hold: e.target.checked})});
     hold.checked = a.hold;
     return el('article', {}, [
-      el('small', {text: a.market + ' · ' + a.rails.map((r) => r === 'paystack' ? 'Card payments (Paystack format)' : 'Bank transfers (NIBSS NIP format)').join(' + ')}),
+      el('small', {text: a.market + ' · ' + a.rails.map((r) => RAIL_LABEL[r] || r).join(' + ')}),
       el('h2', {text: a.label}),
       el('label', {for: 'mode-' + a.id}, ['What the provider does', select]),
       el('label', {class: 'toggle', for: 'hold-' + a.id}, [hold, 'Hold webhooks (simulate the app being unreachable)']),
@@ -43,6 +44,10 @@ function render() {
       buttons.push(el('button', {text: 'Customer pays', onclick: () => act({action: 'pay', ref: p.ref})}), ' ',
         el('button', {text: 'Pay ₦1 short', onclick: () => act({action: 'pay', ref: p.ref, amount: Math.max(0, p.amount - 100)})}), ' ',
         el('button', {text: 'Expire', onclick: () => act({action: 'expire', ref: p.ref})}));
+    }
+    if (p.kind === 'transfer' && (p.status === 'pending' || p.status === 'processing')) {
+      buttons.push(el('button', {text: 'Complete payout', onclick: () => act({action: 'complete-transfer', ref: p.ref})}), ' ',
+        el('button', {text: 'Fail payout', onclick: () => act({action: 'fail-transfer', ref: p.ref})}));
     }
     return el('tr', {}, [el('td', {text: time(p.created)}), el('td', {text: appLabel(p.app)}),
       el('td', {text: (KIND_LABEL[p.kind] || p.kind) + (p.account ? ' · ' + p.account : '')}), el('td', {text: p.ref}),

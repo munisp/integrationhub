@@ -7,11 +7,12 @@ Two kinds of traffic:
   * App traffic on its own listener (--connect-port), reached only inside the cluster:
       /apps/<app>/paystack/...   Paystack-shaped API (initialize, verify, charge_authorization, bank, bank/resolve)
       /apps/<app>/nibss/...      NIBSS NIP-shaped API (name enquiry, virtual accounts, session status)
+      /apps/<app>/flutterwave/...  Flutterwave v3-shaped API (hosted payments, verify, banks, account resolve, transfers)
     Each app authenticates with its own key from the config file, exactly as it would with the real provider.
   * Public checkout pages /pay/<code>, where the payer presses Pay or Decline.
 
 Results go back to each app as signed webhooks (Paystack: x-paystack-signature HMAC-SHA512;
-Paygate NIP: x-nip-signature shared secret), retried with back-off and shown on the console page /connect.
+Paygate NIP: x-nip-signature shared secret; Flutterwave: verif-hash shared secret), retried with back-off and shown on the console page /connect.
 """
 import hashlib, hmac, html, http.client, json, secrets, sqlite3, threading, time
 from datetime import datetime, timezone
@@ -34,6 +35,19 @@ BANK_NAMES = dict(BANKS)
 FIRST = ["ADAEZE", "CHINEDU", "AMAKA", "TUNDE", "ZAINAB", "IBRAHIM", "NGOZI", "FEMI", "AISHA", "EMEKA", "FUNMI", "SEGUN"]
 LAST = ["OKAFOR", "ADEYEMI", "BELLO", "EZE", "OGUNDIPE", "MUSA", "NWOSU", "ABUBAKAR", "OKONKWO", "ADEBAYO"]
 SIM_BANK = ("999058", "NewWave Sim Bank")
+# Flutterwave's NG codes differ from Paystack's for the fintechs.
+FLW_BANKS = [(c, n) for c, n in BANKS if c not in ("50211", "999992", "999991", "50515")] + \
+    [("090267", "Kuda Microfinance Bank"), ("100004", "OPay"), ("100033", "PalmPay"), ("090405", "Moniepoint Microfinance Bank")]
+FLW_BANK_NAMES = dict(FLW_BANKS)
+TRANSFER_SECONDS = 5  # a payout in "Approve" mode settles this long after it is queued
+
+
+def rail_of(event):
+    return 'nibss' if event.startswith('nip.') else 'flutterwave' if event in ('charge.completed', 'transfer.completed') else 'paystack'
+
+
+def major(kobo):
+    return round(int(kobo) / 100, 2)
 
 
 def now():
@@ -96,6 +110,8 @@ class Connect:
 
     # ── webhooks ─────────────────────────────────────────────────────────────
     def queue_webhook(self, app, ref, event, payload):
+        if not (self.apps.get(app, {}).get(rail_of(event)) or {}).get('webhook_url'):
+            return None  # this app confirms by polling (verify) instead of webhooks
         ident = 'wh_' + secrets.token_hex(8)
         self.db.execute("INSERT INTO webhooks VALUES (?,?,?,?,?,0,'queued',?,NULL,NULL,?,NULL)",
                         (ident, app, ref, event, packed(payload), now(), now()))
@@ -104,9 +120,12 @@ class Connect:
 
     def _target(self, app, event):
         cfg = self.apps.get(app, {})
-        if event.startswith('nip.'):
+        if rail_of(event) == 'nibss':
             nib = cfg.get('nibss', {})
             return nib.get('webhook_url'), {'x-nip-signature': nib.get('webhook_secret', '')}, None
+        if rail_of(event) == 'flutterwave':
+            fw = cfg.get('flutterwave', {})
+            return fw.get('webhook_url'), {'verif-hash': fw.get('webhook_hash', '')}, None
         ps = cfg.get('paystack', {})
         return ps.get('webhook_url'), {}, ps.get('secret_key', '')
 
@@ -156,6 +175,10 @@ class Connect:
         while not self.stop.is_set():
             self.wake.wait(1.0)
             self.wake.clear()
+            try:
+                self.settle_due_transfers()
+            except Exception:
+                pass
             with self.lock:
                 due = [r['id'] for r in self.db.execute(
                     "SELECT w.id FROM webhooks w JOIN app_settings s ON s.app=w.app "
@@ -208,7 +231,12 @@ class Connect:
             if not p:
                 return None
             if p['status'] == 'pending':
-                if action == 'pay':
+                if action == 'pay' and p['rail'] == 'flutterwave':
+                    self.db.execute("UPDATE payments SET status='success', paid=? WHERE ref=?", (now(), p['ref']))
+                    p = self.db.execute('SELECT * FROM payments WHERE ref=?', (p['ref'],)).fetchone()
+                    self.queue_webhook(p['app'], p['ref'], 'charge.completed',
+                                       {'event': 'charge.completed', 'event.type': 'CARD_TRANSACTION', 'data': self._flw_tx(p)})
+                elif action == 'pay':
                     self._succeed_card(p)
                 elif action == 'decline':
                     data = dict(json.loads(p['data'] or '{}'), reason='Declined by the payer on the simulated checkout')
@@ -245,6 +273,9 @@ class Connect:
         if rail == 'paystack':
             if headers.get('authorization', '') != 'Bearer ' + cfg['paystack'].get('secret_key', '\0'):
                 return 401, dict(status=False, message='Invalid key')
+        elif rail == 'flutterwave':
+            if headers.get('authorization', '') != 'Bearer ' + cfg['flutterwave'].get('secret_key', '\0'):
+                return 401, dict(status='error', message='Invalid authorization key', data=None)
         else:
             nib = cfg['nibss']
             if route in ('/nameenquiry', '/virtualaccounts'):
@@ -255,7 +286,7 @@ class Connect:
             elif not (nib.get('nip_api_key') and hmac.compare_digest(headers.get('x-nip-key', ''), nib['nip_api_key'])):
                 return 401, dict(error='Invalid NIP key')
         if mode == 'unavailable':
-            return 503, dict(status=False, message='Provider unavailable (simulated outage)')
+            return 503, dict(status='error' if rail == 'flutterwave' else False, message='Provider unavailable (simulated outage)')
         if mode == 'rate-limit':
             return 429, dict(status=False, message='Too many requests (simulated)')
         if mode == 'slow':
@@ -356,6 +387,115 @@ class Connect:
             return 404, dict(error='Unknown session')
         return 404, dict(error='Endpoint not available in the simulation')
 
+    def _flw_tx(self, p):
+        data = json.loads(p['data'] or '{}')
+        status = {'success': 'successful', 'failed': 'failed'}.get(p['status'], 'pending')
+        return dict(id=p['id'], tx_ref=p['ref'], flw_ref='NWSIM-' + p['ref'][-12:], device_fingerprint='N/A',
+                    amount=major(p['amount']), currency=p['currency'], charged_amount=major(p['amount']), app_fee=0,
+                    merchant_fee=0, processor_response={'successful': 'Approved', 'failed': data.get('reason', 'Declined')}.get(status, 'Pending'),
+                    auth_model='NOAUTH', ip='0.0.0.0', narration='NewWave Integration Hub (simulation)', status=status,
+                    payment_type='card', created_at=iso(p['created']), account_id=0,
+                    card=dict(first_6digits='553188', last_4digits='2950', issuer='NEWWAVE SIM BANK', country='NG', type='MASTERCARD', expiry='09/32'),
+                    meta=data.get('meta') or None, customer=dict(id=p['id'] % 100000, name=data.get('name') or 'Customer',
+                                                                 phone_number=data.get('phone') or None, email=p['email']),
+                    simulation=True)
+
+    def _flw_transfer(self, p):
+        data = json.loads(p['data'] or '{}')
+        status = {'success': 'SUCCESSFUL', 'failed': 'FAILED', 'processing': 'PENDING'}.get(p['status'], 'NEW')
+        return dict(id=p['id'], account_number=data.get('account_number'), bank_code=data.get('bank_code'),
+                    full_name=data.get('full_name'), created_at=iso(p['created']), currency=p['currency'], debit_currency=p['currency'],
+                    amount=major(p['amount']), fee=10.75, status=status, reference=p['ref'], meta=None,
+                    narration=data.get('narration', ''), complete_message=data.get('complete_message', ''),
+                    requires_approval=0, is_approved=1, bank_name=FLW_BANK_NAMES.get(data.get('bank_code'), 'Bank'), simulation=True)
+
+    def _finish_transfer(self, p, ok, message=None):
+        data = dict(json.loads(p['data'] or '{}'))
+        data['complete_message'] = message or ('Transaction was successful' if ok else 'DISBURSE FAILED: Beneficiary account is invalid (simulated)')
+        self.db.execute('UPDATE payments SET status=?, paid=?, data=? WHERE ref=?',
+                        ('success' if ok else 'failed', now() if ok else None, packed(data), p['ref']))
+        p = self.db.execute('SELECT * FROM payments WHERE ref=?', (p['ref'],)).fetchone()
+        self.queue_webhook(p['app'], p['ref'], 'transfer.completed',
+                           {'event': 'transfer.completed', 'event.type': 'Transfer', 'data': self._flw_transfer(p)})
+
+    def settle_due_transfers(self):
+        with self.lock, self.db:
+            for p in self.db.execute("SELECT * FROM payments WHERE kind='transfer' AND status='processing'").fetchall():
+                d = json.loads(p['data'] or '{}')
+                if d.get('settle_at', 0) <= now():
+                    self._finish_transfer(p, d.get('outcome') != 'fail')
+
+    def finish_transfer(self, ref, ok):
+        """Console action: settle a payout that the provider left pending."""
+        with self.lock, self.db:
+            p = self.db.execute("SELECT * FROM payments WHERE ref=? AND kind='transfer'", (ref,)).fetchone()
+            if not p or p['status'] not in ('pending', 'processing'):
+                raise ValueError('only an unfinished payout can be completed or failed')
+            self._finish_transfer(p, ok)
+
+    def _flutterwave(self, app, cfg, mode, method, route, query, body):
+        err = lambda code, message: (code, dict(status='error', message=message, data=None))
+        if method == 'POST' and route == '/payments':
+            ref = str(body.get('tx_ref') or '')
+            try:
+                amount = round(float(body.get('amount')) * 100)
+            except (TypeError, ValueError):
+                return err(400, 'amount is required')
+            customer = body.get('customer') if isinstance(body.get('customer'), dict) else {}
+            if not ref or amount <= 0:
+                return err(400, 'tx_ref is required' if not ref else 'Invalid amount')
+            if self.db.execute('SELECT 1 FROM payments WHERE ref=?', (ref,)).fetchone():
+                return err(400, 'Duplicate tx_ref, please use a unique tx_ref')
+            code = secrets.token_hex(8)
+            self._new_payment(app, 'flutterwave', 'checkout', ref, amount, customer.get('email'), 'pending',
+                              dict(callback_url=body.get('redirect_url'), meta=body.get('meta') if isinstance(body.get('meta'), dict) else None,
+                                   name=customer.get('name'), phone=customer.get('phonenumber')), code)
+            return 200, dict(status='success', message='Hosted Link', data=dict(link=f'{self.public_url}/pay/{code}'))
+        if method == 'GET' and (route == '/transactions/verify_by_reference' or (route.startswith('/transactions/') and route.endswith('/verify'))):
+            if route == '/transactions/verify_by_reference':
+                p = self.db.execute("SELECT * FROM payments WHERE ref=? AND app=? AND rail='flutterwave' AND kind='checkout'", (query.get('tx_ref', ''), app)).fetchone()
+            else:
+                tid = route.split('/')[2]
+                p = self.db.execute("SELECT * FROM payments WHERE id=? AND app=? AND rail='flutterwave' AND kind='checkout'",
+                                    (int(tid) if tid.isdigit() else -1, app)).fetchone()
+            if not p:
+                return err(400, 'No transaction was found for this id')
+            return 200, dict(status='success', message='Transaction fetched successfully', data=self._flw_tx(p))
+        if method == 'GET' and route.startswith('/banks/'):
+            return 200, dict(status='success', message='Banks fetched successfully',
+                             data=[dict(id=i + 1, code=c, name=n) for i, (c, n) in enumerate(FLW_BANKS)])
+        if method == 'POST' and route == '/accounts/resolve':
+            acct, bank = str(body.get('account_number', '')), str(body.get('account_bank', ''))
+            if not (acct.isdigit() and len(acct) == 10) or bank not in FLW_BANK_NAMES or acct.startswith('000') or mode == 'decline':
+                return err(400, 'Sorry, that account number is invalid, please check and try again')
+            return 200, dict(status='success', message='Account details fetched', data=dict(account_number=acct, account_name=synthetic_name(acct)))
+        if method == 'POST' and route == '/transfers':
+            ref = str(body.get('reference') or 'NWT' + secrets.token_hex(6))
+            acct, bank = str(body.get('account_number', '')), str(body.get('account_bank', ''))
+            try:
+                amount = round(float(body.get('amount')) * 100)
+            except (TypeError, ValueError):
+                return err(400, 'amount is required')
+            if amount <= 0 or not acct or not bank:
+                return err(400, 'account_bank, account_number and amount are required')
+            if self.db.execute('SELECT 1 FROM payments WHERE ref=?', (ref,)).fetchone():
+                return err(400, 'Duplicate reference')
+            status = 'pending' if mode == 'pending' else 'processing'
+            self._new_payment(app, 'flutterwave', 'transfer', ref, amount, None, status,
+                              dict(account_number=acct, bank_code=bank, narration=body.get('narration', ''),
+                                   full_name=body.get('beneficiary_name') or synthetic_name(acct) if acct.isdigit() else 'Beneficiary',
+                                   settle_at=now() + TRANSFER_SECONDS, outcome='fail' if mode == 'decline' else 'ok'))
+            p = self.db.execute('SELECT * FROM payments WHERE ref=?', (ref,)).fetchone()
+            out = self._flw_transfer(p)
+            out['status'] = 'NEW'
+            self.wake.set()
+            return 200, dict(status='success', message='Transfer Queued Successfully', data=out)
+        if method == 'GET' and route == '/transfers':
+            rows = self.db.execute("SELECT * FROM payments WHERE app=? AND kind='transfer' AND ref=?", (app, query.get('reference', ''))).fetchall()
+            return 200, dict(status='success', message='Transfers fetched', data=[self._flw_transfer(p) for p in rows],
+                             meta=dict(page_info=dict(total=len(rows), current_page=1, total_pages=1)))
+        return err(404, 'Endpoint not available in the simulation')
+
     # ── console ──────────────────────────────────────────────────────────────
     def state(self):
         with self.lock:
@@ -364,12 +504,12 @@ class Connect:
             for name, cfg in self.apps.items():
                 mode, hold = self.setting(name)
                 apps.append(dict(id=name, label=cfg.get('label', name), market=cfg.get('market', 'NG'),
-                                 rails=[r for r in ('paystack', 'nibss') if r in cfg], mode=mode, hold=hold,
-                                 webhook=bool((cfg.get('paystack') or cfg.get('nibss') or {}).get('webhook_url'))))
+                                 rails=[r for r in ('paystack', 'nibss', 'flutterwave') if r in cfg], mode=mode, hold=hold,
+                                 webhook=any((cfg.get(r) or {}).get('webhook_url') for r in ('paystack', 'nibss', 'flutterwave'))))
             payments = rows('SELECT ref, app, rail, kind, amount, currency, status, created, paid, data FROM payments ORDER BY created DESC LIMIT 100')
             for p in payments:
                 d = json.loads(p.pop('data') or '{}')
-                p['account'] = d.get('accountNumber')
+                p['account'] = d.get('accountNumber') or d.get('account_number')
                 p['reason'] = d.get('reason')
             return dict(mode='simulation', modes=MODES, apps=apps, payments=payments,
                         webhooks=rows('SELECT id, app, ref, event, attempts, status, due, last_code, last_error, created, delivered FROM webhooks ORDER BY created DESC LIMIT 100'),
@@ -394,6 +534,8 @@ class Connect:
             self.pay_virtual_account(str(body.get('ref')), body.get('amount'))
         elif a == 'expire':
             self.expire_virtual_account(str(body.get('ref')))
+        elif a in ('complete-transfer', 'fail-transfer'):
+            self.finish_transfer(str(body.get('ref')), a == 'complete-transfer')
         else:
             raise ValueError('unknown action')
         return dict(ok=True)
@@ -413,11 +555,15 @@ def checkout_page(connect, p, done=False):
     cfg = connect.apps.get(p['app'], {})
     label = html.escape(cfg.get('label', p['app']))
     email = p['email'] or ''
+    card = 'Test Mastercard •••• 2950' if p['rail'] == 'flutterwave' else 'Test Visa •••• 4081'
     local, _, domain = email.partition('@')
     masked = html.escape(local[:2] + '•••@' + domain if domain else email)
     data = json.loads(p['data'] or '{}')
     back = data.get('callback_url') or ''
-    if back.startswith(('https://', 'http://')):
+    if back.startswith(('https://', 'http://')) and p['rail'] == 'flutterwave':
+        back = back + ('&' if '?' in back else '?') + 'status=' + ('successful' if p['status'] == 'success' else 'cancelled') \
+            + '&tx_ref=' + p['ref'] + '&transaction_id=' + str(p['id'])
+    elif back.startswith(('https://', 'http://')):
         back = back + ('&' if '?' in back else '?') + 'trxref=' + p['ref'] + '&reference=' + p['ref']
     else:
         back = ''
@@ -425,7 +571,7 @@ def checkout_page(connect, p, done=False):
     if done and back and p['status'] in ('success', 'failed'):
         head += f"<meta http-equiv=refresh content='2;url={html.escape(back)}'>"
     body = f"<div class=card><span class=sim>SIMULATION · NO REAL MONEY</span><p class=muted style='margin:16px 0 0'>Paying {label}</p><h1>{naira(p['amount'])}</h1>"
-    body += f"<dl><dt>Customer</dt><dd>{masked}</dd><dt>Reference</dt><dd>{html.escape(p['ref'])}</dd><dt>Card</dt><dd>Test Visa •••• 4081</dd></dl>"
+    body += f"<dl><dt>Customer</dt><dd>{masked}</dd><dt>Reference</dt><dd>{html.escape(p['ref'])}</dd><dt>Card</dt><dd>{card}</dd></dl>"
     if p['status'] == 'pending':
         body += ("<form method=post class=row><button class=pay name=action value=pay>Pay now</button>"
                  "<button class=no name=action value=decline>Decline</button></form>"
@@ -493,8 +639,9 @@ class ConnectHandler(BaseHTTPRequestHandler):
                 started = time.monotonic()
                 status, data = connect.handle(app, rail, self.command, route, dict(parse_qsl(u.query)), body, raw, headers)
                 call = self.command + ' ' + ('/transaction/verify/…' if route.startswith('/transaction/verify/') else
+                                             '/transactions/…/verify' if route.startswith('/transactions/') and route.endswith('/verify') else
                                              '/nip/session-status/…' if route.startswith('/nip/session-status/') else route)
-                ok = 200 <= status < 300 and data.get('status') is not False and data.get('responseCode', '00') == '00'
+                ok = 200 <= status < 300 and data.get('status') not in (False, 'error') and data.get('responseCode', '00') == '00'
                 connect.log(app, rail, call, status, started, 'ok' if ok else 'refused')
                 return self.send(status, data)
             return self.send(404, dict(status=False, message='Unknown route'))

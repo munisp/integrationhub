@@ -6,6 +6,7 @@ from urllib.parse import urlencode
 import connect
 
 PS_KEY = 'sk_test_hub_nextgen'
+FW_KEY, FW_HASH = 'FLWSECK_TEST-hub-oak', 'fw-hash'
 NIP_SECRET, NIP_WEBHOOK, NIP_KEY, INST = 'nip-secret', 'nip-webhook-secret', 'nip-api-key', '999058'
 
 
@@ -24,6 +25,8 @@ class Receiver(BaseHTTPRequestHandler):
             self.send_response(503); self.end_headers(); return
         if self.path == '/webhooks/paystack':
             ok = hmac.compare_digest(self.headers.get('x-paystack-signature', ''), hmac.new(PS_KEY.encode(), raw, hashlib.sha512).hexdigest())
+        elif self.path == '/api/webhooks/flutterwave':
+            ok = self.headers.get('verif-hash') == FW_HASH
         else:
             ok = self.headers.get('x-nip-signature') == NIP_WEBHOOK
         Receiver.got.append((self.path, ok, json.loads(raw)))
@@ -38,9 +41,12 @@ class ConnectTest(unittest.TestCase):
         rx = f'http://127.0.0.1:{cls.rx.server_port}'
         config = dict(public_url='https://hub.example', apps=dict(
             nextgen=dict(label='NextGen Insurance', paystack=dict(secret_key=PS_KEY, webhook_url=rx + '/webhooks/paystack')),
+            oak=dict(label='OAK', flutterwave=dict(secret_key=FW_KEY, webhook_url=rx + '/api/webhooks/flutterwave', webhook_hash=FW_HASH)),
+            kf=dict(label='KampusForce', flutterwave=dict(secret_key=FW_KEY + '-kf')),
             paygate=dict(label='Paygate', nibss=dict(secret_key=NIP_SECRET, institution_code=INST, nip_api_key=NIP_KEY,
                                                     webhook_url=rx + '/api/trpc/hostedCheckout.nipWebhook', webhook_secret=NIP_WEBHOOK))))
         connect.RETRY_SECONDS[:] = [0.2, 0.2, 0.2, 0.2, 0.2]
+        connect.TRANSFER_SECONDS = 0.3
         cls.c = connect.Connect(config)
         cls.httpd = connect.serve(cls.c, '127.0.0.1', 0)
         cls.base = f'http://127.0.0.1:{cls.httpd.server_port}'
@@ -148,6 +154,60 @@ class ConnectTest(unittest.TestCase):
         self.assertEqual(w['status'], 'queued')
         self.assertEqual(self.c.action(dict(action='send', id=w['id']))['status'], 'delivered')
         self.c.action(dict(action='hold', app='paygate', hold=False))
+
+
+    def fw(self, method, path, body=None, app='oak', key=FW_KEY):
+        return self.call(method, f'/apps/{app}/flutterwave' + path, body, {'Authorization': 'Bearer ' + key})
+
+    def test_flutterwave_checkout_and_payout(self):
+        Receiver.got.clear()
+        s, j = self.fw('POST', '/payments', dict(tx_ref='INV-1', amount=2500.5, currency='NGN', redirect_url='https://oak.example/done',
+                                                customer=dict(email='shop@example.com', phonenumber='08030000000'), meta=dict(shop='1')))
+        self.assertEqual((s, j['status']), (200, 'success'))
+        code = j['data']['link'].rsplit('/', 1)[1]
+        s, j = self.fw('GET', '/transactions/verify_by_reference?tx_ref=INV-1')
+        self.assertEqual(j['data']['status'], 'pending')
+        s, page = self.call('POST', '/pay/' + code, form=dict(action='pay'))
+        self.assertIn('status=successful', page); self.assertIn('tx_ref=INV-1', page)
+        s, j = self.fw('GET', '/transactions/verify_by_reference?tx_ref=INV-1')
+        self.assertEqual((j['data']['status'], j['data']['amount'], j['data']['tx_ref']), ('successful', 2500.5, 'INV-1'))
+        s, j2 = self.fw('GET', f"/transactions/{j['data']['id']}/verify")
+        self.assertEqual(j2['data']['tx_ref'], 'INV-1')
+        self.assertTrue(self.wait_for(lambda: any(g[0] == '/api/webhooks/flutterwave' for g in Receiver.got)))
+        path, ok, ev = [g for g in Receiver.got if g[0] == '/api/webhooks/flutterwave'][0]
+        self.assertTrue(ok); self.assertEqual((ev['event'], ev['data']['status'], ev['data']['amount']), ('charge.completed', 'successful', 2500.5))
+        # banks + resolve use Flutterwave's codes
+        s, j = self.fw('GET', '/banks/NG'); self.assertIn('100004', [b['code'] for b in j['data']])
+        s, j = self.fw('POST', '/accounts/resolve', dict(account_number='0123456789', account_bank='100004'))
+        self.assertEqual(j['status'], 'success'); self.assertTrue(j['data']['account_name'])
+        self.assertEqual(self.fw('POST', '/accounts/resolve', dict(account_number='0001112223', account_bank='058'))[0], 400)
+        # payout: queued NEW, settles SUCCESSFUL, webhook transfer.completed; lookup by reference agrees
+        s, j = self.fw('POST', '/transfers', dict(account_bank='058', account_number='0123456789', amount=1000, narration='Withdrawal', currency='NGN', reference='WD-1'))
+        self.assertEqual((j['status'], j['data']['status']), ('success', 'NEW'))
+        self.assertTrue(self.wait_for(lambda: self.fw('GET', '/transfers?reference=WD-1')[1]['data'][0]['status'] == 'SUCCESSFUL'))
+        self.assertTrue(self.wait_for(lambda: any(g[2].get('event') == 'transfer.completed' and g[2]['data']['reference'] == 'WD-1' for g in Receiver.got)))
+        # decline mode fails the payout; pending mode waits for the console
+        self.c.action(dict(action='mode', app='oak', mode='decline'))
+        self.fw('POST', '/transfers', dict(account_bank='058', account_number='0123456789', amount=10, reference='WD-2'))
+        self.assertTrue(self.wait_for(lambda: self.fw('GET', '/transfers?reference=WD-2')[1]['data'][0]['status'] == 'FAILED'))
+        self.c.action(dict(action='mode', app='oak', mode='pending'))
+        self.fw('POST', '/transfers', dict(account_bank='058', account_number='0123456789', amount=10, reference='WD-3'))
+        time.sleep(0.5)
+        self.assertEqual(self.fw('GET', '/transfers?reference=WD-3')[1]['data'][0]['status'], 'NEW')
+        self.c.action(dict(action='complete-transfer', ref='WD-3'))
+        self.assertEqual(self.fw('GET', '/transfers?reference=WD-3')[1]['data'][0]['status'], 'SUCCESSFUL')
+        self.c.action(dict(action='mode', app='oak', mode='success'))
+        self.assertEqual(self.fw('GET', '/transfers?reference=WD-9')[1]['data'], [])
+        self.assertEqual(self.fw('GET', '/banks/NG', key='wrong')[0], 401)
+
+    def test_app_without_webhook_polls(self):
+        s, j = self.fw('POST', '/payments', dict(tx_ref='KF-ESCROW-1', amount=100, customer=dict(email='v@example.com')), app='kf', key=FW_KEY + '-kf')
+        self.call('POST', '/pay/' + j['data']['link'].rsplit('/', 1)[1], form=dict(action='pay'))
+        s, j = self.fw('GET', '/transactions/verify_by_reference?tx_ref=KF-ESCROW-1', app='kf', key=FW_KEY + '-kf')
+        self.assertEqual(j['data']['status'], 'successful')
+        self.assertFalse([w for w in self.c.state()['webhooks'] if w['ref'] == 'KF-ESCROW-1'])
+        # one app cannot read another app's payments
+        self.assertEqual(self.fw('GET', '/transactions/verify_by_reference?tx_ref=KF-ESCROW-1')[0], 400)
 
 
 if __name__ == '__main__':
