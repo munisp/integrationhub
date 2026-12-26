@@ -1,0 +1,35 @@
+# NAICOM statutory-returns simulator (dev). Image is built on america and imported into the kind nodes.
+# Secret naicom-simulator (clients.json, admin-token) is created by hand, never committed.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: naicom-simulator, namespace: simulators, labels: {app: naicom-simulator}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: naicom-simulator}}
+  template:
+    metadata: {labels: {app: naicom-simulator}}
+    spec:
+      securityContext: {runAsNonRoot: true, runAsUser: 10001}
+      containers:
+        - name: naicom-simulator
+          image: localhost/naicom-simulator:n1
+          imagePullPolicy: Never
+          ports: [{containerPort: 8080, name: http}]
+          env:
+            - {name: NAICOM_SIM_CLIENTS_FILE, value: /etc/naicom-sim/clients.json}
+            - name: NAICOM_SIM_ADMIN_TOKEN
+              valueFrom: {secretKeyRef: {name: naicom-simulator, key: admin-token}}
+          volumeMounts: [{name: clients, mountPath: /etc/naicom-sim, readOnly: true}]
+          readinessProbe: {httpGet: {path: /health, port: http}, periodSeconds: 10}
+          livenessProbe: {httpGet: {path: /health, port: http}, periodSeconds: 30}
+          resources: {requests: {cpu: 10m, memory: 48Mi}, limits: {memory: 160Mi}}
+      volumes:
+        - name: clients
+          secret: {secretName: naicom-simulator, items: [{key: clients.json, path: clients.json}]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: naicom-simulator, namespace: simulators}
+spec:
+  selector: {app: naicom-simulator}
+  ports: [{port: 80, targetPort: http, name: http}]
