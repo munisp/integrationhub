@@ -1,0 +1,27 @@
+# Face-check simulator (dev): stands in for the liveness and face-embedding services NextGen's
+# member face check calls. Image is built on america and imported into the kind nodes. No secrets.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: face-check-simulator, namespace: simulators, labels: {app: face-check-simulator}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: face-check-simulator}}
+  template:
+    metadata: {labels: {app: face-check-simulator}}
+    spec:
+      securityContext: {runAsNonRoot: true, runAsUser: 10001}
+      containers:
+        - name: face-check-simulator
+          image: localhost/face-check-simulator:f1
+          imagePullPolicy: Never
+          ports: [{containerPort: 8080, name: http}]
+          readinessProbe: {httpGet: {path: /health, port: http}, periodSeconds: 10}
+          livenessProbe: {httpGet: {path: /health, port: http}, periodSeconds: 30}
+          resources: {requests: {cpu: 20m, memory: 96Mi}, limits: {memory: 384Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: face-check-simulator, namespace: simulators}
+spec:
+  selector: {app: face-check-simulator}
+  ports: [{port: 80, targetPort: http, name: http}]
